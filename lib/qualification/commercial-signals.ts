@@ -31,10 +31,10 @@ export function rejectsAction(value: string) {
 
 export function retractsAction(value: string) {
   const text = fold(value);
-  const stop = /\b(?:desistimos[.!?]*$|desistimos (?:da proposta|do pedido)|nao (?:vamos|queremos|iremos) (?:mais )?(?:seguir|prosseguir|avancar|contratar))\b/;
-  const cancel = /\b(?:desconsider(?:em?|ar)|cancelamos|cancelem?|nao (?:queremos|precisamos|precisa) mais)\s+(?:(?:[da]?[oa]|de|uma?) )?(?:pedido|proposta|orcamento|cotacao)\b/;
+  const stop = /\b(?:desistimos(?=[.!?]*$| da proposta| do pedido)|nao (?:vamos|queremos|iremos) (?:mais )?(?:seguir|prosseguir|avancar|contratar))\b/;
+  const cancel = /\b(?:desconsider(?:em?|ar)|cancelamos|cancela|cancelem?|nao (?:quero|queremos|precisamos|preciso|precisa)(?: mais)?)\s+(?:(?:[da]?[oa]|de|uma?) )?(?:pedido|proposta|orcamento|cotacao)\b/;
   const delivery = /\bnao (?:(?:precisa|precisam|e preciso) (?:mais )?(?:enviar|mandar|preparar)|mandem|enviem)\b/;
-  return stop.test(text) || cancel.test(text) ||
+  return stop.test(text) || cancel.test(text) || (/\bpode[m]? cancelar\b/.test(text) && OBJECT.test(text)) ||
     (delivery.test(text) && OBJECT.test(text)) ||
     /\bproposta (?:foi )?(?:cancelada|rejeitada|recusada)\b/.test(text);
 }
@@ -43,6 +43,7 @@ export function commercialCue(value: string): 'pedido' | 'mencao' | null {
   if (value.length > 600) return null;
   const text = actionClause(value);
   if (DENIAL.test(text) || INACTIVE.test(text) || retractsAction(text)) return null;
+  if (/\b(?:orcamento (?:interno|anual|da area|do setor)|proposta (?:de melhoria|pedagogica|de valor)|nosso orcamento)\b/.test(text)) return null;
   if (COMPARISON.test(text)) return 'mencao';
   if (/\b(?:ajust\w*|revis\w*|renegoci\w*)\b.{0,65}\b(?:precos?|precificacao|valor da proposta)\b/.test(text)) return 'mencao';
   if (/\b(?:orcamento|proposta|cotacao)\b.{0,35}\b(?:voce|voces)\b.{0,24}\b(?:fazer|enviar|preparar|mandar)\b/.test(text)) return 'pedido';
@@ -52,7 +53,6 @@ export function commercialCue(value: string): 'pedido' | 'mencao' | null {
     return /\bproposta (?:recebida|enviada)\b/.test(text) ? 'mencao' : null;
   }
   if (UNRELATED.test(text)) return ASK.test(text) && DELIVERY.test(text) ? 'mencao' : null;
-  if (/\b(?:orcamento (?:interno|anual|da area|do setor)|proposta (?:de melhoria|pedagogica|de valor)|nosso orcamento)\b/.test(text)) return null;
   if (DIRECT.test(text) || (ASK.test(text) && DELIVERY.test(text))) return 'pedido';
   return OFFER.test(text) || /\bproposta comercial\b/.test(text) ? 'mencao' : null;
 }

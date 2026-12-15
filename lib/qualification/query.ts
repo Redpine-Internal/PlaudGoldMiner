@@ -8,7 +8,7 @@ export const qualificationEnabled = () => process.env.COMMERCIAL_QUALIFICATION_E
 export function qualificationSource(alias: string) {
   return `SELECT c.id, c.title, c.transcription, m.metadata->'speaker_sides' AS sides,
       m.metadata->>'speaker_sides_revision'=md5(c.transcription) AS verified,
-      md5(jsonb_build_array('fr12-5', ${SPEAKER_SIDES_VERSION}, ${alias}.title, ${alias}.pain,
+      md5(jsonb_build_array('fr12-6', ${SPEAKER_SIDES_VERSION}, ${alias}.title, ${alias}.pain,
         c.id, c.type, md5(c.transcription), m.metadata->'speaker_sides',
         m.metadata->>'speaker_sides_revision')::text) AS revision
     FROM conversations c JOIN meetings m ON m.id=c.id

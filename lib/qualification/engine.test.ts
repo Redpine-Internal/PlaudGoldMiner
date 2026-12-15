@@ -212,7 +212,8 @@ describe('contraprovas de negociação', () => {
     expect(compose(reopened, { ...facts, C2: next }, next).intent).toBe(true);
   });
 
-  it.each(['Não queremos mais a proposta.', 'Pode desconsiderar o pedido anterior.', 'Não precisa enviar a proposta.'])(
+  it.each(['Não queremos mais a proposta.', 'Pode desconsiderar o pedido anterior.', 'Não precisa enviar a proposta.',
+    'Não queremos a proposta.', 'Não quero mais a proposta.', 'Cancela a proposta.', 'Desistimos.'])(
     'remove um pedido retirado · %s', cancel => {
       const result = compose(caseWith(C2 + ' ' + cancel), { ...facts, C2 }, C2);
       expect(result.intent).toBe(false);
@@ -256,6 +257,47 @@ describe('contraprovas de negociação', () => {
     expect(text.slice(...cue!.span)).toBe(line);
     expect(screenConversation('Devemos preparar o orçamento anual.')).toBeUndefined();
     expect(screenConversation('Envie a proposta. Não vamos prosseguir.')).toBeUndefined();
+  });
+
+  it('preserva pedido do cliente com objeto na frase seguinte mesmo com cobertura insuficiente', () => {
+    const action = 'Preciso que você faça...';
+    const object = 'O orçamento que você vai me fazer é para o curso.';
+    const check = (end: string, start = action) => compose({
+      ...input, transcription: 'Speaker 3: ' + 'Fala sem papel. '.repeat(30) +
+        '\nSpeaker 2: ' + start + ' ' + end,
+    }, { ...facts, C2: start }, start);
+    expect(check(object)).toMatchObject({
+      category: 'sem_atribuicao', attribution: 'ausente', intent: false, requestLinked: false,
+      answers: { C2: action + ' ' + object },
+    });
+    for (const end of ['O orçamento interno já foi aprovado.', 'O orçamento interno que você vai me fazer é para o curso.', 'O orçamento que você vai me fazer pode cancelar.',
+      'O orçamento que você vai me fazer é para outro projeto.', '\nSpeaker 1: ' + object]) {
+      expect(check(end).answers.C2).toBeUndefined();
+    }
+    expect(check(object, 'Preciso que você faça uma lista.').answers.C2).toBeUndefined();
+  });
+
+  it('não recupera pedidos sem um papel local verificado em uma exposição', () => {
+    const line = 'Solicitamos uma proposta para o curso.';
+    const data = { ...input, transcription: line, sides: {} };
+    expect(compose(data, { C2: line }).answers.C2).toBeUndefined();
+    expect(compose({ ...data, transcription: 'Speaker 2: ' + line }, { C2: line }).answers.C2).toBeUndefined();
+  });
+
+  it('não presume escopo quando só a frase incompleta foi verificada', () => {
+    const action = 'Preciso que você faça...';
+    const text = action + ' O orçamento que você vai me fazer é para a reforma do jardim.';
+    const result = compose(caseWith(text), { ...facts, C2: action }, action);
+    expect(result).toMatchObject({ intent: false, requestLinked: false, answers: { C2: text } });
+  });
+
+  it('aceita um relato com confirmação no final sem validar perguntas ou intenção', () => {
+    const report = 'O equipamento apresenta falhas, né?';
+    const data = caseWith(report);
+    expect(compose(data, { A1: report, C1: report }).answers).toEqual({ A1: report });
+    for (const text of ['Como vocês lidam com falhas, né?', 'Você sabe do problema, né?', 'O equipamento apresenta falhas?', 'Vocês têm o problema, entendeu?']) {
+      expect(compose(caseWith(text), { A1: text }).answers).toEqual({});
+    }
   });
 
   it('não aceita compromisso unilateral da consultoria', () => {

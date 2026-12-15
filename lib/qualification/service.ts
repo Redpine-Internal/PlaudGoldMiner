@@ -1,6 +1,6 @@
 import { pool } from '@/lib/db';
 import { classifySpeakerSides, parseSpeakers } from '@/lib/ai/services/speaker-side';
-import { readSpeakerSides, SPEAKER_SIDES_VERSION, supportsIntentJudgement } from '@/lib/conversations/speaker-sides-store';
+import { readSpeakerSides, SPEAKER_SIDES_VERSION } from '@/lib/conversations/speaker-sides-store';
 import { qualificationSource } from '@/lib/qualification/query';
 import type { Qualification, QualificationInput } from '@/lib/qualification/engine';
 import { qualify } from '@/lib/qualification/judge';
@@ -40,7 +40,9 @@ export function publicSource(s: Source) {
 async function currentSides(s: Source): Promise<QualificationInput['sides']> {
   const stored = readSpeakerSides({ speaker_sides: s.sides });
   if (s.verified && stored?.v === SPEAKER_SIDES_VERSION) {
-    return supportsIntentJudgement(stored) ? Object.fromEntries(stored.sides.map(v => [v.label, v.side])) : {};
+    // O motor recalcula a cobertura na fonte verificada. Um pedido local
+    // pode vir de um cliente identificado mesmo se a cobertura global for baixa.
+    return Object.fromEntries(stored.sides.map(v => [v.label, v.side]));
   }
   // Legado sem revisão. Reavaliar apenas a fonte escolhida, sem sobrescrever
   // metadados da conversa, que são mantidos pelo processamento da ingestão.

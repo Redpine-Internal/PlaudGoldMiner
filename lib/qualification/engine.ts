@@ -126,11 +126,17 @@ const REQUESTS = new Set(['C2', 'C3', 'C5', 'N1']);
 function admissible(key: string, turn: Turn, attribution: Qualification['attribution']) {
   const text = turn.text;
   if (key === 'G2') return !!turn.speaker && substantive(turn);
-  if (text.includes('?') && !REQUESTS.has(key)) return false;
+  // Marcadores de confirmação no fim de um relato não o tornam uma
+  // pergunta de diagnóstico. Não estender essa exceção a intenção ou autoridade.
+  const reported = key === 'A1' && /,\s*(?:né|entendeu|sabe)\?$/iu.test(text) &&
+    !/^(?:será|como|por que|qual|quando|vocês?|onde|quem)(?=\s|[,.!?]|$)/iu.test(text) && !text.slice(0, -1).includes('?');
+  if (text.includes('?') && !REQUESTS.has(key) && !reported) return false;
   if (['C1', 'C2', 'C4'].includes(key) && rejectsAction(text)) return false;
   if (key === 'N1' && (rejectsAction(text) || retractsAction(text))) return false;
   if (SIDE_INDEPENDENT.has(key)) return true;
-  if (attribution === 'ausente' || turn.side !== 'cliente') return false;
+  // Um interlocutor sem papel não apaga um pedido de um cliente identificado.
+  // A atribuição global continua obrigatória para inferir dor e intenção.
+  if (turn.side !== 'cliente' || (attribution === 'ausente' && key !== 'C2')) return false;
   if (attribution === 'inferido' && (key === 'A5' || key === 'D1')) return false;
   // "Não temos controle" pode ser dor, "não temos problema" não a comprova.
   if (key === 'A1' && DENIED_PAIN.test(text)) return false;
@@ -143,6 +149,15 @@ function requestEvidence(transcription: string, turns: Turn[], index: number) {
   const action = turns[index].text;
   if (commercialCue(action) === 'pedido') return action;
   if (!/\b(?:quero|preciso|queremos|precisamos|peço)\s+que\s+voc[eê]s?\s+(?:faça|prepare|envie|mande)/i.test(action)) return;
+  // A frase pode terminar suspensa e nomear o objeto logo em seguida.
+  const next = turns[index + 1];
+  if (next && next.speaker === turns[index].speaker &&
+      /\b(?:faça|prepare|envie|mande)(?:m)?(?: isso)?[.!…]+$/i.test(action) &&
+      !rejectsAction(next.text) && !retractsAction(next.text) && commercialCue(next.text) === 'pedido') {
+    const interval = action + ' ' + next.text;
+    const literal = interval.length <= 600 && localizarTrechoLiteral(interval, transcription);
+    if (literal && !/[\r\n]/.test(literal)) return literal;
+  }
   for (let i = index - 1; i >= Math.max(index - 2, 0); i--) {
     const prior = turns[i];
     if (prior.speaker !== turns[index].speaker || rejectsAction(prior.text) || retractsAction(prior.text)) break;
@@ -166,6 +181,8 @@ export function composeQualification(input: QualificationInput, proposed: Answer
     if (key === 'G2' && (!dialogue || attribution === 'ausente')) continue;
     const turn = turns.find((candidate) => candidate.text === text);
     if (!turn || !admissible(key, turn, attribution)) continue;
+    if (key === 'C2' && attribution === 'ausente' &&
+        (!turn.speaker || !/^Speaker\s+\d+$/i.test(turn.speaker) || input.sides[turn.speaker] !== 'cliente')) continue;
     if (['C1', 'C2', 'C4', 'N1'].includes(key) && turns.indexOf(turn) <= withdrawn) continue;
     const evidence = key === 'C2' ? requestEvidence(input.transcription, turns, turns.indexOf(turn)) : text;
     if (!evidence) continue;
@@ -184,7 +201,8 @@ export function composeQualification(input: QualificationInput, proposed: Answer
   const deep = Boolean(answers.A2 || answers.A3 || answers.A4);
   // Prazo e consequência medem urgência. O pedido precisa estar vinculado
   // à mesma dor para contar como ação. Sem vínculo continua visível na fonte.
-  const requestLinked = Boolean(answers.C2 && proposed.C2 === linkedRequest);
+  const requestLinked = Boolean(attribution !== 'ausente' && answers.C2 &&
+    answers.C2 === proposed.C2 && proposed.C2 === linkedRequest);
   // O mesmo pedido não pode contornar o teste de escopo como C1 ou C4.
   for (const key of ['C1', 'C4']) {
     const text = answers[key];

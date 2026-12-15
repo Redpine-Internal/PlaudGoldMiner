@@ -98,6 +98,23 @@ describe.skipIf(!postgresAvailable)('FR-12 no PostgreSQL', () => {
     expect((await items()).total).toBe(0);
   });
 
+  it('preserva o papel local verificado sem qualificar a conversa com cobertura insuficiente', async () => {
+    const request = 'Podem enviar o orçamento?';
+    const source = 'Speaker 1: ' + 'Fala sem atribuição. '.repeat(10) + '\nSpeaker 2: ' + request;
+    const data = { v: 1, sides: [{ label: 'Speaker 1', side: 'indeterminado' }, sides[1]], indeterminateShare: 0.85 };
+    await cluster.pool.query(`UPDATE meetings SET transcription=$1, metadata=jsonb_build_object(
+      'speaker_sides', $2::jsonb, 'speaker_sides_revision', md5($1)) WHERE id=$3`,
+    [source, JSON.stringify(data), first]);
+    const { composeQualification } = await import('@/lib/qualification/engine');
+    judge.mockImplementationOnce(input => composeQualification(input, { C2: request }, request));
+    const response = await post((await read()).data.revision);
+    expect(classify).not.toHaveBeenCalled();
+    expect((await response.json()).data.result).toMatchObject({
+      category: 'sem_atribuicao', answers: { C2: request }, intent: false, requestLinked: false,
+    });
+    expect((await items('attribution=proposta')).total).toBe(1);
+  });
+
   it('mantém exposições auditáveis fora de totais, temas e painel', async () => {
     judge.mockResolvedValue({ ...decision, category: 'exposicao', answers: {} });
     expect((await post((await read()).data.revision)).status).toBe(200);

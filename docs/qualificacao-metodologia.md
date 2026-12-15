@@ -132,7 +132,7 @@ ao modelo quanto ele confia em si.
 |---|---|---|
 | `marcado` | Tem marcação e lado resolvido | Conjunto completo |
 | `inferido` | Sem marcação, lado decidível por conteúdo | Desativa A5 e D1 |
-| `ausente` | Sem base para decidir lado | Só A2-A3, B1-B3, E1-E3 e N1. **Não classifica dor** |
+| `ausente` | Sem base para decidir lado | A2-A3, B1-B3, E1-E3 e N1. C2 somente de cliente identificado no turno. **Não classifica dor ou intenção** |
 
 ⚠️ **Não misturar `marcado` e `inferido` na mesma fila ordenada.** As taxas de
 falso negativo diferem por construção, e gravação antiga pareceria pior por
@@ -186,8 +186,14 @@ O sinal pode vir de qualquer lado e não promove a intenção.
 C2 é um pedido vigente na conversa. Só contribui para a intenção quando a
 escolha de vínculo também indica a mesma fala com confiança de pelo menos
 0,70. Se pedido e objeto estiverem fragmentados, o trecho pode incluir até
-duas frases anteriores do mesmo turno, num intervalo literal de até 600
-caracteres. A mesma frase comercial não pode contornar esse teste aparecendo
+duas frases anteriores ou a frase imediatamente seguinte a uma solicitação
+incompleta do mesmo turno, num intervalo literal de até 600 caracteres.
+Quando a citação precisa ser expandida, o vínculo de uma frase isolada
+não basta para promover a intenção. O pedido fica para conferência.
+Um cliente explicitamente identificado pode formular um pedido mesmo
+quando há mais de 30% de fala sem atribuição. Nesse caso o pedido fica
+visível para acompanhamento, com vínculo e intenção desligados. A condição
+global de atribuição permanece obrigatória para qualificar o negócio. A mesma frase comercial não pode contornar esse teste aparecendo
 como C1 ou C4. C4 exige fala do cliente. Prazo e consequência medem urgência,
 inclusive em serviço pontual. Uma retratação reconhecida pode invalidar
 ações anteriores. A detecção textual tem limites com ironia, múltiplos temas
