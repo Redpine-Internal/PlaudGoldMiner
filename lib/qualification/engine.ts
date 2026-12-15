@@ -1,6 +1,6 @@
 import { commercialCue, rejectsAction, retractsAction } from '@/lib/qualification/commercial-signals';
 import { localizarTrechoLiteral } from '@/lib/ai/excerpt-provenance';
-import { MAX_INDETERMINATE_SHARE } from '@/lib/conversations/speaker-sides-store';
+import { MAX_INDETERMINATE_SHARE, speakerLabel } from '@/lib/conversations/speaker-sides-store';
 
 type Side = 'cliente' | 'consultoria' | 'indeterminado';
 export type QualificationInput = {
@@ -63,7 +63,7 @@ export type Qualification = {
 };
 
 type Turn = { text: string; side: Side; speaker: string | null };
-const MARKER = /^(Speaker\s+\d+):\s*/i;
+const MARKER = /^((?:Speaker|Locutor)\s+\d+):\s*/i;
 const SIDE_INDEPENDENT = new Set(['A2', 'A3', 'B1', 'B2', 'B3', 'E1', 'E2', 'E3', 'N1']);
 
 // Sem diarização, só aceitar papéis explícitos ou a perspectiva inequívoca de
@@ -98,17 +98,18 @@ export function readTurns(input: QualificationInput) {
   let total = 0;
   let unresolved = 0;
   for (const line of lines) {
-    const speaker = line.match(MARKER);
+    const marker = line.match(MARKER);
+    const speaker = marker && speakerLabel(marker[1]);
     const side = !marked ? inferredSide(line)
-      : speaker ? input.sides[speaker[1]] ?? 'indeterminado' : 'indeterminado';
-    const text = line.slice(speaker?.[0].length ?? 0).trim();
+      : speaker ? input.sides[speaker] ?? 'indeterminado' : 'indeterminado';
+    const text = line.slice(marker?.[0].length ?? 0).trim();
     total += text.length;
     if (side === 'indeterminado') unresolved += text.length;
     // Preservar frases inteiras, inclusive negações, dentro do mesmo turno.
     for (const sentence of text.split(/(?<=[.!?])\s+/)) {
       if (sentence) turns.push({
         text: sentence, side: side === 'consultora' ? 'consultoria' : side,
-        speaker: marked ? speaker?.[1] ?? null : side === 'indeterminado' ? null : side,
+        speaker: marked ? speaker : side === 'indeterminado' ? null : side,
       });
     }
   }
@@ -183,7 +184,7 @@ export function composeQualification(input: QualificationInput, proposed: Answer
     const turn = turns.find((candidate) => candidate.text === text);
     if (!turn || !admissible(key, turn, attribution)) continue;
     if (key === 'C2' && attribution === 'ausente' &&
-        (!turn.speaker || !/^Speaker\s+\d+$/i.test(turn.speaker) || input.sides[turn.speaker] !== 'cliente')) continue;
+        (!turn.speaker || !/^(?:Speaker|Locutor)\s+\d+$/i.test(turn.speaker) || input.sides[turn.speaker] !== 'cliente')) continue;
     if (['C1', 'C2', 'C4', 'N1'].includes(key) && turns.indexOf(turn) <= withdrawn) continue;
     const evidence = key === 'C2' ? requestEvidence(input.transcription, turns, turns.indexOf(turn)) : text;
     if (!evidence) continue;

@@ -49,6 +49,14 @@ describe('parseSpeakers', () => {
     expect(out[0]).toEqual({ label: 'Speaker 1', utterances: ['Bom dia', 'Como vai?'] });
   });
 
+  it('reconhece Locutor sem misturar rótulos, nomes ou texto corrido', () => {
+    expect(parseSpeakers('  Locutor 1: Olá.\r\nSpeaker 1: Oi.\nlocutor  01: Sim.\nLocutor principal: Narração.\nFalei com Locutor 2: ontem.'))
+      .toEqual([
+        { label: 'Locutor 1', utterances: ['Olá.', 'Sim.'] },
+        { label: 'Speaker 1', utterances: ['Oi.'] },
+      ]);
+  });
+
   it('ignora linhas sem marcação de falante', () => {
     // Transcrição antiga, sem falante, não pode virar um falante fantasma.
     expect(parseSpeakers('texto corrido sem marcação')).toHaveLength(0);

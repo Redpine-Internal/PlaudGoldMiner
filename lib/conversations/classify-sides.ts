@@ -47,7 +47,7 @@ export async function classifyConversationSides(
     return { status: 'skipped', reason: 'sem-transcricao' };
   }
 
-  // Sem marcação "Speaker N:" não há o que separar. Transcrição antiga, não
+  // Sem marcação de falante não há o que separar. Transcrição antiga, não
   // recuperada da API do Plaud, cai aqui — e deve mesmo ficar sem lado, em vez
   // de receber um palpite sobre um único bloco de texto.
   const speakers = parseSpeakers(row.transcription);

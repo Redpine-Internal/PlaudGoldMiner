@@ -25,6 +25,27 @@ function composeQualification(data: QualificationInput, facts: Partial<Record<st
 }
 
 describe('composição de FR-12', () => {
+  it('reconhece diálogo e mantém os papéis específicos dos rótulos em português', () => {
+    const data = { ...input, transcription: input.transcription.replaceAll('Speaker', 'Locutor') };
+    expect(composeQualification(data, { G2, A1, C1 }).intent).toBe(false);
+    data.sides = { 'Locutor 1': 'consultoria', 'Locutor 2': 'cliente' };
+    expect(composeQualification(data, { G2, A1, C1 })).toMatchObject({
+      attribution: 'marcado', intent: true, answers: { G2, A1, C1 },
+    });
+    data.transcription += '\nLocutor 3: ' + 'Contexto não atribuído. '.repeat(60);
+    expect(compose(data, { C2 }, C2)).toMatchObject({
+      attribution: 'ausente', intent: false, requestLinked: false, answers: { C2 },
+    });
+  });
+
+  it('não cria diálogo entre variantes do rótulo de um único falante', () => {
+    const data = { ...input, sides: { 'Locutor 2': 'cliente' as const },
+      transcription: 'locutor  02: ' + G2 + '\nLocutor 2: ' + A1 + ' ' + C1 };
+    expect(composeQualification(data, { G2, A1, C1 })).toMatchObject({
+      attribution: 'marcado', intent: false, category: 'exposicao',
+    });
+  });
+
   it('aplica G2 e A1 antes das combinações de dor e intenção', () => {
     expect(composeQualification(input, { A1, C1 }).category).toBe('exposicao');
     expect(composeQualification(input, { G2, C1, B1, B3 }).category).toBe('mencao');

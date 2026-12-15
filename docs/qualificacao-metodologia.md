@@ -125,7 +125,7 @@ categoria própria, não posição baixa numa escala — pede abordagem diferent
 
 ## Estado da atribuição de falante
 
-Determinado **em código**, testando a presença de `Speaker N:`. Nunca perguntando
+Determinado **em código**, testando a presença de `Speaker N:` ou `Locutor N:`. Nunca perguntando
 ao modelo quanto ele confia em si.
 
 | Estado | Condição | Efeito |
@@ -159,6 +159,11 @@ mostra a fonte que será analisada e a última avaliação compatível. O botão
 conversa elegível por vez, para evitar combinar a necessidade de um cliente
 com o pedido de outro. A conversa direta tem preferência. Na falta dela, vale
 a fonte vinculada mais recente com texto.
+
+Os rótulos numéricos `Speaker` e `Locutor` mantêm o prefixo de origem.
+Variações de caixa, espaçamento e zeros à esquerda não criam outra pessoa.
+Prefixos distintos com o mesmo número não autorizam combinar identidades.
+Não se deduz o lado pelo número nem se altera a transcrição original.
 
 O serviço reaproveita os lados somente se a versão da régua e a revisão da
 transcrição coincidirem. Havendo marcação sem classificação atual, ele tenta
@@ -215,6 +220,13 @@ O banco armazena a categoria, a atribuição e as posições dos trechos no text
 original. Mudanças de fonte, texto, tipo, papéis, título ou dor invalidam a
 leitura anterior. Uma revisão desatualizada retorna HTTP 409. Alterações nas
 regras exigem atualizar a revisão em `lib/qualification/query.ts`.
+A revisão `fr12-8` invalida as qualificações anteriores, inclusive em fontes
+com rótulos em inglês. Em um ambiente de teste com avaliações antigas,
+recalcule-as antes de comparar filtros e contagens. Uma exposição antiga
+pode reaparecer na lista como pendente até esse recálculo. A fila de
+falantes mantém a restrição de tipo e revisita os registros elegíveis com
+`Locutor` ainda sem a versão 2 do leitor, inclusive os ignorados pelo leitor
+anterior. Essa etapa pode consumir chamadas de IA quando publicada.
 
 ### Validação e ativação
 

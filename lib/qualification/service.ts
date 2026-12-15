@@ -39,14 +39,15 @@ export function publicSource(s: Source) {
 
 async function currentSides(s: Source): Promise<QualificationInput['sides']> {
   const stored = readSpeakerSides({ speaker_sides: s.sides });
-  if (s.verified && stored?.v === SPEAKER_SIDES_VERSION) {
+  const speakers = parseSpeakers(s.transcription);
+  if (s.verified && stored?.v === SPEAKER_SIDES_VERSION &&
+      speakers.every(speaker => stored.sides.some(side => side.label === speaker.label))) {
     // O motor recalcula a cobertura na fonte verificada. Um pedido local
     // pode vir de um cliente identificado mesmo se a cobertura global for baixa.
     return Object.fromEntries(stored.sides.map(v => [v.label, v.side]));
   }
   // Legado sem revisão. Reavaliar apenas a fonte escolhida, sem sobrescrever
   // metadados da conversa, que são mantidos pelo processamento da ingestão.
-  const speakers = parseSpeakers(s.transcription);
   if (speakers.length < 2) return {};
   const fresh = await classifySpeakerSides(speakers);
   if (!fresh.success) throw new Error('Falantes indisponíveis.');

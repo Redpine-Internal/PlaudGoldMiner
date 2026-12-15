@@ -47,6 +47,31 @@ describe.skipIf(!postgresAvailable)('sincronização e identidade no PostgreSQL 
     } });
   });
 
+  it('inclui Locutor na classificação de falantes somente para reuniões elegíveis', async () => {
+    await cluster.pool.query(`INSERT INTO meetings(meeting_date,transcription,source,metadata)
+      SELECT '2026-09-10', E'Locutor 1: Como estão?\\nLocutor 2: Tudo bem.', 'plaud', jsonb_build_object('type', t)
+      FROM unnest(ARRAY['reuniao','nao_classificado','treinamento']) AS t`);
+    const { classifyPendingSpeakerSides } = await import('@/lib/plaud/classify-pending-sides');
+    classify.mockResolvedValue({ success: true, sides: [] });
+    expect(await classifyPendingSpeakerSides()).toMatchObject({ classified: 1, skipped: 0, failed: 0 });
+    expect(classify).toHaveBeenCalledOnce();
+    expect(classify.mock.calls[0][0]).toMatchObject([{ label: 'Locutor 1' }, { label: 'Locutor 2' }]);
+  });
+
+  it('reavalia uma só vez reuniões mistas classificadas ou ignoradas pelo leitor antigo', async () => {
+    await cluster.pool.query(`INSERT INTO meetings(meeting_date,transcription,source,metadata)
+      SELECT '2026-09-10', tr, 'plaud', jsonb_build_object('type','reuniao') ||
+        CASE WHEN m THEN jsonb_build_object('speaker_skip', '1/' || md5(tr))
+        ELSE jsonb_build_object('speaker_sides_revision',md5(tr),'speaker_sides','{"v":1}'::jsonb) END
+      FROM unnest(ARRAY[true,false]) AS m,
+           (SELECT E'Speaker 1: Olá.\\nLocutor 2: Tudo bem.' AS tr) AS t`);
+    const { classifyPendingSpeakerSides } = await import('@/lib/plaud/classify-pending-sides');
+    classify.mockResolvedValue({ success: true, sides: [] });
+    expect(await classifyPendingSpeakerSides()).toMatchObject({ classified: 2 });
+    expect(await classifyPendingSpeakerSides()).toMatchObject({ classified: 0 });
+    expect(classify).toHaveBeenCalledTimes(2);
+  });
+
   it('distingue 503 de resumo inexistente, recupera só a falha e mantém edições', async () => {
     const other = { ...file, id: 'of_b' };
     let attempts = 0;

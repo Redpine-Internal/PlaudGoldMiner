@@ -27,7 +27,7 @@ export function qualificationSource(alias: string) {
     )
     SELECT c.id, c.title, c.transcription, evidence.excerpt, m.metadata->'speaker_sides' AS sides,
       m.metadata->>'speaker_sides_revision'=md5(c.transcription) AS verified,
-      md5(jsonb_build_array('fr12-7', ${SPEAKER_SIDES_VERSION}, ${alias}.title, ${alias}.pain,
+      md5(jsonb_build_array('fr12-8', ${SPEAKER_SIDES_VERSION}, ${alias}.title, ${alias}.pain,
         c.id, c.type, md5(c.transcription), md5(evidence.excerpt), m.metadata->'speaker_sides',
         m.metadata->>'speaker_sides_revision')::text) AS revision
     FROM chosen c JOIN meetings m ON m.id=c.id

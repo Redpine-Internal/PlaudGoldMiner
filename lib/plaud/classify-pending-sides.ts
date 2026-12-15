@@ -47,11 +47,15 @@ async function pendingMeetingIds(limit: number): Promise<string[]> {
        FROM meetings m
       WHERE m.transcription IS NOT NULL
         AND btrim(m.transcription) <> ''
-        AND m.transcription LIKE '%Speaker %'
+        AND m.transcription ~* '(^|[[:space:]])(Speaker[[:blank:]]+[^[:space:]:]+|Locutor[[:blank:]]+[0-9]+):'
         AND ${miningEligibleSql("COALESCE(m.metadata->>'type', 'nao_classificado')")}
-        AND (COALESCE((m.metadata->'speaker_sides'->>'v')::int, -1) < $1
+        AND (
+          ((COALESCE((m.metadata->'speaker_sides'->>'v')::int, -1) < $1
              OR m.metadata->>'speaker_sides_revision' IS DISTINCT FROM md5(m.transcription))
-        AND (m.metadata->>'speaker_skip') IS DISTINCT FROM ($1::int::text || '/' || md5(m.transcription))
+           AND (m.metadata->>'speaker_skip') IS DISTINCT FROM ($1::int::text || '/' || md5(m.transcription)))
+          OR (m.transcription ~* '(^|[[:space:]])Locutor[[:blank:]]+[0-9]+:'
+              AND m.metadata->>'speaker_parser' IS DISTINCT FROM '2')
+        )
       ORDER BY m.metadata->>'speaker_failed_at' ASC NULLS FIRST, m.meeting_date DESC NULLS LAST, m.id
       LIMIT $2`,
     [SPEAKER_SIDES_VERSION, limit]
@@ -73,7 +77,7 @@ async function save(meetingId: string, sides: StoredSpeakerSides, transcription:
   await pool.query(
     `UPDATE meetings
         SET metadata = (COALESCE(metadata, '{}'::jsonb) - 'speaker_skip' - 'speaker_failed_at')
-              || jsonb_build_object('speaker_sides', $2::jsonb, 'speaker_sides_revision', md5(transcription)),
+              || jsonb_build_object('speaker_parser', 2, 'speaker_sides', $2::jsonb, 'speaker_sides_revision', md5(transcription)),
             updated_at = now()
       WHERE id = $1 AND transcription = $3
         AND ${miningEligibleSql("COALESCE(metadata->>'type','nao_classificado')")}`,
@@ -84,7 +88,7 @@ async function save(meetingId: string, sides: StoredSpeakerSides, transcription:
 async function skip(meetingId: string, transcription: string) {
   await pool.query(
     `UPDATE meetings SET metadata = (COALESCE(metadata, '{}'::jsonb) - 'speaker_sides' - 'speaker_sides_revision')
-      || jsonb_build_object('speaker_skip', $2::text || '/' || md5(transcription))
+      || jsonb_build_object('speaker_parser', 2, 'speaker_skip', $2::text || '/' || md5(transcription))
       WHERE id = $1 AND transcription = $3`,
     [meetingId, SPEAKER_SIDES_VERSION, transcription]
   );

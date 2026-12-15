@@ -1,3 +1,4 @@
+import { speakerLabel } from '@/lib/conversations/speaker-sides-store';
 import { ask, isTypeSafeConfigured, type AnyQuestion, type ScoreAnswer } from '../typesafe-client';
 
 /**
@@ -19,7 +20,7 @@ import { ask, isTypeSafeConfigured, type AnyQuestion, type ScoreAnswer } from '.
 export type Side = 'cliente' | 'consultoria' | 'indeterminado';
 
 export interface SpeakerTurns {
-  /** Rótulo como aparece na transcrição: "Speaker 1". */
+  /** Rótulo de falante, por exemplo "Speaker 1". */
   label: string;
   /** As falas desse falante, na ordem. */
   utterances: string[];
@@ -73,9 +74,11 @@ const MIN_CONFIDENCE = 0.4;
 export function parseSpeakers(transcription: string): SpeakerTurns[] {
   const porFalante = new Map<string, string[]>();
   for (const linha of transcription.split('\n')) {
-    const m = linha.match(/^(Speaker\s+\S+?):\s*(.+)$/);
+    // Preservar o prefixo. "Locutor 1" e "Speaker 1" não implicam a mesma pessoa.
+    const m = linha.trim().match(/^(Speaker\s+\S+?|Locutor\s+\d+):\s*(.+)$/i);
     if (!m) continue;
-    const [, label, texto] = m;
+    const label = speakerLabel(m[1]);
+    const texto = m[2];
     const lista = porFalante.get(label) ?? [];
     lista.push(texto.trim());
     porFalante.set(label, lista);

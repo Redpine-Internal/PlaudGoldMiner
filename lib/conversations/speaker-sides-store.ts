@@ -12,6 +12,14 @@
  * leitura.
  */
 
+// Uma variação de caixa ou separação não cria um segundo participante.
+export function speakerLabel(label: string) {
+  const numbered = /^(Speaker|Locutor)\s+0*(\d+)$/i.exec(label);
+  if (!numbered) return label;
+  const prefix = numbered[1].toLowerCase() === 'speaker' ? 'Speaker' : 'Locutor';
+  return `${prefix} ${numbered[2]}`;
+}
+
 export interface StoredSpeakerSide {
   label: string;
   side: 'cliente' | 'consultoria' | 'indeterminado';
