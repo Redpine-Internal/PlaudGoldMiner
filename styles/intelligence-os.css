@@ -537,7 +537,7 @@ main h2 {
 .mini-card:hover { background: var(--app-surface-soft); }
 .ds-card--selected,
 .ds-card--selected:hover { outline: 2px solid var(--bronze-deep); outline-offset: 0; background: #fff; }
-.ds-empty h3 { font: 600 18px/24px var(--fontFamily); }
+.ds-empty :is(h2, h3) { font: 600 18px/24px var(--fontFamily); }
 .ds-empty p { color: var(--app-muted); font: 400 16px/24px var(--fontFamily); }
 
 .ds-modal-backdrop { background: rgb(24 19 14 / 52%); backdrop-filter: none; }

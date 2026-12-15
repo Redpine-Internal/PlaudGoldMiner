@@ -200,7 +200,7 @@ main .ds-search .ds-input{border-color:transparent}
 .ds-card--selected,.ds-card--selected:hover{border:none;background:color-mix(in srgb,var(--color-card) 92%,transparent);box-shadow:0 0 0 2px var(--color-ring),1.25px 0 0 -0.75px var(--lg-edge),-1.25px 0 0 -0.75px var(--lg-edge),0 8px 15px rgba(0,0,0,0.02)}
 .mini-card{border-radius:12px}
 .mini-card:hover{background:color-mix(in srgb,var(--color-card) 86%,transparent)}
-.ds-empty h3{font:600 17px/22px var(--fontFamily)}
+.ds-empty :is(h2, h3){font:600 17px/22px var(--fontFamily)}
 .ds-empty p{font:400 13px/20px var(--fontFamily);color:var(--color-muted-foreground)}
 .ds-skeleton{background:var(--color-muted)}
 

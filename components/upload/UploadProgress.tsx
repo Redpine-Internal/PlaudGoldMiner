@@ -38,7 +38,12 @@ export function UploadProgress({
   return (
     <div className={cn('space-y-2', className)}>
       {/* Progress bar */}
-      <div className="h-2 overflow-hidden rounded-[3px] bg-muted">
+      <div
+        role="progressbar"
+        aria-label="Progresso do envio"
+        aria-valuenow={progress}
+        className="h-2 overflow-hidden rounded-[3px] bg-muted"
+      >
         <div
           className={cn(
             'h-full transition-all duration-300 ease-out',
@@ -49,7 +54,7 @@ export function UploadProgress({
       </div>
 
       {/* Status text */}
-      <div className="flex items-center justify-between text-sm">
+      <div role={status === 'error' ? 'alert' : 'status'} className="flex items-center justify-between text-sm">
         <div className="flex items-center gap-2">
           {Icon && (
             <Icon

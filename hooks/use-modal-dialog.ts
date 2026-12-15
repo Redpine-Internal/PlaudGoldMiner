@@ -11,6 +11,13 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(",");
 
+function tabStops(dialog: HTMLElement) {
+  return Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
+    .filter((element) => element.tabIndex >= 0 && !element.matches(":disabled") &&
+      !element.closest("[inert]") && element.getClientRects().length > 0 &&
+      window.getComputedStyle(element).visibility === "visible");
+}
+
 interface UseModalDialogOptions {
   isOpen: boolean;
   onClose: () => void;
@@ -38,7 +45,7 @@ export function useModalDialog({ isOpen, onClose, canClose = true }: UseModalDia
     openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const focusFrame = window.requestAnimationFrame(() => {
       const dialog = dialogRef.current;
-      const firstFocusable = dialog?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+      const firstFocusable = dialog && tabStops(dialog)[0];
       (firstFocusable ?? dialog)?.focus();
     });
 
@@ -53,7 +60,7 @@ export function useModalDialog({ isOpen, onClose, canClose = true }: UseModalDia
       }
 
       if (event.key !== "Tab") return;
-      const focusables = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+      const focusables = tabStops(dialog);
       if (!focusables.length) {
         event.preventDefault();
         dialog.focus();
@@ -62,7 +69,10 @@ export function useModalDialog({ isOpen, onClose, canClose = true }: UseModalDia
 
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
+      if (!dialog.contains(document.activeElement) || document.activeElement === dialog) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      } else if (event.shiftKey && document.activeElement === first) {
         event.preventDefault();
         last.focus();
       } else if (!event.shiftKey && document.activeElement === last) {

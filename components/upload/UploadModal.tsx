@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { X, Check } from 'lucide-react';
 import { saveUpload } from '@/components/upload/save-upload';
 import { DropZone } from './DropZone';
@@ -170,6 +170,14 @@ export function UploadModal({ isOpen, onClose, onSuccess }: UploadModalProps) {
     canClose: !isProcessing,
   });
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const dialog = dialogRef.current;
+    if (isProcessing) dialog?.focus();
+    else if (step === 'metadata') dialog?.querySelector<HTMLInputElement>('input[type="text"]')?.focus();
+    else if (status === 'error') dialog?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+  }, [dialogRef, isOpen, isProcessing, status, step]);
+
   if (!isOpen) return null;
 
   return (
@@ -219,7 +227,7 @@ export function UploadModal({ isOpen, onClose, onSuccess }: UploadModalProps) {
         </div>
 
         {/* Step indicator */}
-        <div className="flex items-center gap-2 mb-6">
+        <div aria-hidden="true" className="flex items-center gap-2 mb-6">
           <div
             className={`flex items-center justify-center w-6 h-6 rounded-full text-xs font-medium ${
               step === 'upload'

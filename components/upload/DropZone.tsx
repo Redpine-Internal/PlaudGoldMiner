@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { useDropzone, type FileRejection } from 'react-dropzone';
 import { Upload, FileText, AlertCircle, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -18,6 +18,7 @@ interface DropZoneProps {
 }
 
 export function DropZone({ onFileSelect, disabled, className }: DropZoneProps) {
+  const selectRef = useRef<HTMLButtonElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
 
@@ -55,11 +56,13 @@ export function DropZone({ onFileSelect, disabled, className }: DropZoneProps) {
     accept: ACCEPTED_TYPES,
     maxSize: MAX_FILE_SIZE,
     maxFiles: 1,
+    noKeyboard: true, // O botão nativo já responde a Enter e Espaço.
     disabled,
   });
 
   const clearFile = () => {
     setSelectedFile(null);
+    selectRef.current?.focus();
     setError(null);
   };
 
@@ -75,44 +78,54 @@ export function DropZone({ onFileSelect, disabled, className }: DropZoneProps) {
           error && 'border-destructive'
         )}
       >
-        <input {...getInputProps()} />
-
-        {selectedFile ? (
-          <div className="flex items-center justify-center gap-3">
-            <FileText className="h-8 w-8 text-primary" />
-            <div className="text-left">
-              <p className="font-medium">{selectedFile.name}</p>
-              <p className="text-sm text-muted-foreground">
-                {(selectedFile.size / 1024).toFixed(1)} KB
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                clearFile();
-              }}
-              className="icon-btn hover:bg-muted"
-              aria-label="Remover arquivo"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        ) : (
-          <>
-            <Upload className="h-10 w-10 mx-auto text-muted-foreground mb-4" />
-            <p className="text-lg font-medium mb-1">
-              {isDragActive ? 'Solte o arquivo aqui' : 'Arraste um arquivo ou clique para selecionar'}
-            </p>
-            <p className="text-sm text-muted-foreground">
-              Aceitos: .txt e .json (máx. 10MB)
-            </p>
-          </>
+        <input {...getInputProps()} hidden disabled={disabled} />
+        <button
+          ref={selectRef}
+          type="button"
+          disabled={disabled}
+          className="cursor-pointer disabled:cursor-not-allowed"
+        >
+          {selectedFile ? (
+            <span className="flex items-center justify-center gap-3">
+              <span className="sr-only">Substituir arquivo</span>
+              <FileText className="h-8 w-8 text-primary" />
+              <span className="text-left">
+                <span className="block font-medium">{selectedFile.name}</span>
+                <span className="block text-sm text-muted-foreground">
+                  {(selectedFile.size / 1024).toFixed(1)} KB
+                </span>
+              </span>
+            </span>
+          ) : (
+            <>
+              <Upload className="h-10 w-10 mx-auto text-muted-foreground mb-4" />
+              <span className="block text-lg font-medium mb-1">
+                {isDragActive ? 'Solte o arquivo aqui' : 'Arraste um arquivo ou clique para selecionar'}
+              </span>
+              <span className="block text-sm text-muted-foreground">
+                Aceitos: .txt e .json (máx. 10MB)
+              </span>
+            </>
+          )}
+        </button>
+        {selectedFile && (
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={(event) => {
+              event.stopPropagation();
+              clearFile();
+            }}
+            className="icon-btn hover:bg-muted"
+            aria-label="Remover arquivo"
+          >
+            <X className="h-4 w-4" />
+          </button>
         )}
       </div>
 
       {error && (
-        <div className="flex items-center gap-2 mt-3 text-destructive text-sm">
+        <div role="alert" className="flex items-center gap-2 mt-3 text-destructive text-sm">
           <AlertCircle className="h-4 w-4" />
           <span>{error}</span>
         </div>

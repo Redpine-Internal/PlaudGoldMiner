@@ -366,6 +366,7 @@ const ConversasView = ({ initialSearch, queue }: { initialSearch: string; queue:
       ) : (
         <EmptyState
           icon="message-square"
+          heading="h2"
           title="Nenhuma conversa encontrada"
           message={
             livePlaud

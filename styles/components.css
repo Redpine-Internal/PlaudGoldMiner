@@ -59,7 +59,7 @@
 /* Empty state (mistica EmptyState: boxed, left-aligned, brand icon) */
 .ds-empty{padding:24px;background:var(--backgroundContainer);border-radius:8px;display:flex;flex-direction:column;align-items:flex-start;text-align:left}
 .ds-empty>.ds-icon{color:var(--brand);margin-bottom:16px}
-.ds-empty h3{font:400 var(--size-text4,20px)/var(--lineHeight-text4,28px) var(--fontFamily)}
+.ds-empty :is(h2, h3){font:400 var(--size-text4,20px)/var(--lineHeight-text4,28px) var(--fontFamily)}
 .ds-empty p{font:400 16px/24px var(--fontFamily);color:var(--textSecondary);margin:8px 0 0;max-width:400px}
 /* Skeleton (mistica: backgroundSkeleton, pulse 1.5s linear) */
 @keyframes ds-pulse{0%{opacity:1}50%{opacity:.5}100%{opacity:1}}
