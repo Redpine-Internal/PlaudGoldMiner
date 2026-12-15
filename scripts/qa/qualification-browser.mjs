@@ -60,7 +60,7 @@ try {
     assert.equal(await page.getByText(/95%/).count(), 0);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await page.getByText('Negociação a conferir', { exact: true }).first().click();
-    await page.getByText(/Pedido de proposta ou escopo · Menção sem dor/).first().waitFor();
+    await page.getByText(/Pedido na conversa, vínculo a confirmar · Menção sem dor/).first().waitFor();
     assert.equal(followed, true);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     assert.deepEqual(errors, []);

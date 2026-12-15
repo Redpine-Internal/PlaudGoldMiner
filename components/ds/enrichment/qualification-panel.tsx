@@ -45,10 +45,10 @@ export function QualificationPanel({ id, followSource }: {
     <p role="status">{busy ? 'Analisando a conversa…' : result ?
       qualificationLabel({ ...result, meetingId }) : 'Aguardando avaliação'}</p>
     {result ? <>
-      {result.answers.C2 || result.proposalExcerpt ? <div>
-        <strong>{result.answers.C2 ? 'Pedido de proposta ou escopo' : 'Negociação a conferir na conversa'}</strong>
-        <blockquote style={{ margin: '8px 0' }}>“{result.answers.C2 || result.proposalExcerpt}”</blockquote>
-        <p>{result.answers.C2 && result.intent
+      {result.answers.C2 || result.answers.N1 ? <div>
+        <strong>{result.answers.C2 ? (result.requestLinked ? 'Pedido ligado à demanda' : 'Pedido na conversa, vínculo a confirmar') : 'Negociação a conferir na conversa'}</strong>
+        <blockquote style={{ margin: '8px 0' }}>“{result.answers.C2 || result.answers.N1}”</blockquote>
+        <p>{result.answers.C2 && result.requestLinked && result.intent
           ? 'Confirme o escopo, o destinatário e o prazo de retorno.'
           : 'Confira quem fez o pedido e se o escopo corresponde a este negócio. A menção pode se referir a outro serviço.'}</p>
       </div> : null}
@@ -57,6 +57,7 @@ export function QualificationPanel({ id, followSource }: {
       {result.sampled && <p>A IA avaliou uma seleção de frases da transcrição.</p>}
       <details>
         <summary>Conferir evidências da IA</summary>
+        {result.proposalExcerpt && <p>Expressão encontrada sem confirmação de negociação. “{result.proposalExcerpt}”</p>}
         <p>Uma resposta sem trecho significa que o fato não foi confirmado. O resultado não estima a chance de venda.</p>
         <dl>{Object.entries(result.answers).map(([code, text]) =>
           <div key={code}>

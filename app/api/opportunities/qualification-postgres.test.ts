@@ -109,12 +109,21 @@ describe.skipIf(!postgresAvailable)('FR-12 no PostgreSQL', () => {
     expect((await response.json()).data).toMatchObject({ pipeline: [], kpis: { opportunities: 0 } });
   });
 
+  it('limita uma pista lexical ao detalhe sem alertar a lista', async () => {
+    const line = 'Vou mandar a proposta de agenda.';
+    await cluster.pool.query('UPDATE meetings SET transcription=$1 WHERE id=$2', [line, first]);
+    judge.mockResolvedValue({ ...decision, answers: {}, proposalSpan: [0, line.length] });
+    const response = await post((await read()).data.revision);
+    expect((await response.json()).data.result.proposalExcerpt).toBe(line);
+    expect((await items('attribution=proposta')).total).toBe(0);
+  });
+
   it('recupera a referência comercial ainda fora do pipeline e invalida o trecho após edição', async () => {
     const line = 'Estamos comparando fornecedores.';
     await cluster.pool.query('UPDATE meetings SET transcription=$1 WHERE id=$2', [line, first]);
-    judge.mockResolvedValue({ ...decision, category: 'exposicao', answers: {}, proposalSpan: [0, line.length] });
+    judge.mockResolvedValue({ ...decision, category: 'exposicao', answers: { N1: line } });
     const response = await post((await read()).data.revision);
-    expect((await response.json()).data.result.proposalExcerpt).toBe(line);
+    expect((await response.json()).data.result.answers.N1).toBe(line);
     expect((await items()).total).toBe(0);
     const flagged = await items('attribution=proposta&view=tema');
     expect(flagged.data[0].qualification.proposalMention).toBe(true);
@@ -131,7 +140,18 @@ describe.skipIf(!postgresAvailable)('FR-12 no PostgreSQL', () => {
     const response = await post((await read()).data.revision);
     expect((await response.json()).data.result).toMatchObject({ intent: false, answers: { C2: ask } });
     const flagged = await items('attribution=proposta');
-    expect(flagged.data[0].qualification).toMatchObject({ request: true, category: 'mencao' });
+    expect(flagged.data[0].qualification).toMatchObject({ request: true, requestLinked: false, category: 'mencao' });
+    expect(JSON.stringify(flagged)).not.toContain(ask);
+  });
+
+  it('distingue na lista e no detalhe um pedido vinculado com evidência', async () => {
+    const ask = 'Enviem o orçamento para o curso.';
+    await cluster.pool.query('UPDATE meetings SET transcription=$1 WHERE id=$2', [text + ' ' + ask, first]);
+    judge.mockResolvedValue({ ...decision, category: 'intencao', intent: true, requestLinked: true, answers: { C2: ask } });
+    await post((await read()).data.revision);
+    expect((await read()).data.result).toMatchObject({ requestLinked: true, answers: { C2: ask } });
+    const flagged = await items('attribution=proposta');
+    expect(flagged.data[0].qualification).toMatchObject({ request: true, requestLinked: true });
     expect(JSON.stringify(flagged)).not.toContain(ask);
   });
 

@@ -8,7 +8,7 @@ export const qualificationEnabled = () => process.env.COMMERCIAL_QUALIFICATION_E
 export function qualificationSource(alias: string) {
   return `SELECT c.id, c.title, c.transcription, m.metadata->'speaker_sides' AS sides,
       m.metadata->>'speaker_sides_revision'=md5(c.transcription) AS verified,
-      md5(jsonb_build_array('fr12-3', ${SPEAKER_SIDES_VERSION}, ${alias}.title, ${alias}.pain,
+      md5(jsonb_build_array('fr12-5', ${SPEAKER_SIDES_VERSION}, ${alias}.title, ${alias}.pain,
         c.id, c.type, md5(c.transcription), m.metadata->'speaker_sides',
         m.metadata->>'speaker_sides_revision')::text) AS revision
     FROM conversations c JOIN meetings m ON m.id=c.id
@@ -25,8 +25,10 @@ export function qualificationSql(alias = 'o') {
   if (!qualificationEnabled()) return 'NULL::jsonb';
   return `(SELECT jsonb_build_object('category', q.category, 'attribution', q.attribution,
             'meetingId', q.meeting_id) || CASE
-              WHEN q.evidence->'spans' ? 'C2' THEN '{"proposalMention":true,"request":true}'::jsonb
-              WHEN q.evidence ? 'proposalSpan' THEN '{"proposalMention":true}'::jsonb
+              WHEN q.evidence->'spans' ? 'C2' THEN jsonb_build_object(
+                'proposalMention', true, 'request', true, 'requestLinked',
+                COALESCE(q.evidence->'requestLinked' = 'true'::jsonb, false))
+              WHEN q.evidence->'spans' ? 'N1' THEN '{"proposalMention":true}'::jsonb
               ELSE '{}'::jsonb END
     FROM app_opportunity_qualifications q
    WHERE q.opportunity_id=${alias}.id

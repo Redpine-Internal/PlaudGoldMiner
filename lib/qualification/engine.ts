@@ -1,3 +1,4 @@
+import { commercialCue, rejectsAction, retractsAction } from '@/lib/qualification/commercial-signals';
 import { localizarTrechoLiteral } from '@/lib/ai/excerpt-provenance';
 import { MAX_INDETERMINATE_SHARE } from '@/lib/conversations/speaker-sides-store';
 
@@ -32,7 +33,7 @@ export const QUESTIONS: Record<string, string> = {
   C1: 'O cliente manifestou desejo ou intenção de resolver o problema?',
   C2: 'O cliente solicitou proposta, escopo ou orçamento?',
   C3: 'O cliente levantou o preço por iniciativa própria?',
-  C4: 'Foi combinado um próximo passo com data e participante definidos?',
+  C4: 'O cliente assumiu um próximo passo para resolver a demanda, com data e participante definidos?',
   C5: 'O cliente perguntou sobre o processo de contratação?',
   D1: 'O cliente declarou ter autoridade para decidir a contratação?',
   D2: 'O cliente identificou outras pessoas envolvidas na decisão?',
@@ -41,6 +42,7 @@ export const QUESTIONS: Record<string, string> = {
   E1: 'Foi mencionado um concorrente para a mesma demanda?',
   E2: 'Houve uma objeção de preço?',
   E3: 'Houve adiamento sem data para retomar a decisão?',
+  N1: 'Existe negociação comercial concreta em andamento com a consultoria, inclusive pedido de proposta, revisão de preço ou comparação ativa de fornecedores?',
   G1: 'A demanda é pontual e de escopo fechado, como um curso ou laudo específico?',
   G2: 'Houve diálogo com participação substantiva dos dois lados, além de saudações ou confirmações breves?',
 };
@@ -50,6 +52,7 @@ export type Qualification = {
   category: string;
   sampled?: boolean;
   /** Pista da conversa, independente da hipótese de dor. Nunca promove a categoria. */
+  requestLinked?: boolean;
   proposalSpan?: [number, number];
   attribution: 'marcado' | 'inferido' | 'ausente';
   answers: Answers;
@@ -60,7 +63,7 @@ export type Qualification = {
 
 type Turn = { text: string; side: Side; speaker: string | null };
 const MARKER = /^(Speaker\s+\d+):\s*/i;
-const SIDE_INDEPENDENT = new Set(['A2', 'A3', 'B1', 'B2', 'B3', 'C4', 'E1', 'E2', 'E3']);
+const SIDE_INDEPENDENT = new Set(['A2', 'A3', 'B1', 'B2', 'B3', 'E1', 'E2', 'E3', 'N1']);
 
 // Sem diarização, só aceitar papéis explícitos ou a perspectiva inequívoca de
 // quem compra/presta. Não propagar o papel para linhas vizinhas.
@@ -118,17 +121,14 @@ export function readTurns(input: QualificationInput) {
 }
 
 const DENIED_PAIN = /\b(?:não (?:temos|há|existe|enfrentamos|é|sofremos)(?: mais)?(?: um| uma| nenhum| nenhuma)?|sem|nenhum|nenhuma) (?:problema|dificuldade|risco|dor)/i;
-const DENIED_INTENT = /\b(?:não|nunca|jamais|nenhum|nenhuma|sem interesse)\b/i;
-const CLOSED_OR_HYPOTHETICAL = /\b(?:recusad[ao]s?|cancelad[ao]s?|rejeitad[ao]s?|descartad[ao]s?|recusamos|cancelamos|rejeitamos|exemplo|hipotétic[ao])\b/i;
-const SCOPE_UNCLEAR = /\b(?:outr[ao] (?:projeto|serviço|assunto|contrato|necessidade|demanda|empresa)|sem escopo|escopo.{0,18}(?:indefinido|em aberto|a definir|incerto|pendente|não definido))\b/i;
-const REQUESTS = new Set(['C2', 'C3', 'C5']);
+const REQUESTS = new Set(['C2', 'C3', 'C5', 'N1']);
 
 function admissible(key: string, turn: Turn, attribution: Qualification['attribution']) {
   const text = turn.text;
   if (key === 'G2') return !!turn.speaker && substantive(turn);
   if (text.includes('?') && !REQUESTS.has(key)) return false;
-  if (['C1', 'C2', 'C4'].includes(key) &&
-      (DENIED_INTENT.test(text) || CLOSED_OR_HYPOTHETICAL.test(text) || SCOPE_UNCLEAR.test(text))) return false;
+  if (['C1', 'C2', 'C4'].includes(key) && rejectsAction(text)) return false;
+  if (key === 'N1' && (rejectsAction(text) || retractsAction(text))) return false;
   if (SIDE_INDEPENDENT.has(key)) return true;
   if (attribution === 'ausente' || turn.side !== 'cliente') return false;
   if (attribution === 'inferido' && (key === 'A5' || key === 'D1')) return false;
@@ -137,17 +137,39 @@ function admissible(key: string, turn: Turn, attribution: Qualification['attribu
   return true;
 }
 
+// Em fala fragmentada, o objeto e a instrução podem estar em frases
+// distintas. Exigir o mesmo turno e preservar todo o intervalo literal.
+function requestEvidence(transcription: string, turns: Turn[], index: number) {
+  const action = turns[index].text;
+  if (commercialCue(action) === 'pedido') return action;
+  if (!/\b(?:quero|preciso|queremos|precisamos|peço)\s+que\s+voc[eê]s?\s+(?:faça|prepare|envie|mande)/i.test(action)) return;
+  for (let i = index - 1; i >= Math.max(index - 2, 0); i--) {
+    const prior = turns[i];
+    if (prior.speaker !== turns[index].speaker || rejectsAction(prior.text) || retractsAction(prior.text)) break;
+    if (commercialCue(prior.text) !== 'pedido') continue;
+    const interval = turns.slice(i, index + 1).map(t => t.text).join(' ');
+    const literal = interval.length <= 600 && localizarTrechoLiteral(interval, transcription);
+    if (literal && !/[\r\n]/.test(literal)) return literal;
+  }
+}
+
 /** Revalidar a frase completa contra o original antes de compor qualquer sinal. */
-export function composeQualification(input: QualificationInput, proposed: Answers): Qualification {
+export function composeQualification(input: QualificationInput, proposed: Answers, linkedRequest?: string): Qualification {
   const { turns, attribution, dialogue } = readTurns(input);
   const answers: Answers = {};
+  // Uma desistência do cliente invalida sinais anteriores. Um novo pedido
+  // explícito após a desistência pode reabrir a conversa.
+  const withdrawn = turns.findLastIndex(t => t.side !== 'consultoria' && retractsAction(t.text));
   for (const key of Object.keys(QUESTIONS)) {
     const text = proposed[key];
     if (!text) continue;
     if (key === 'G2' && (!dialogue || attribution === 'ausente')) continue;
     const turn = turns.find((candidate) => candidate.text === text);
     if (!turn || !admissible(key, turn, attribution)) continue;
-    const original = localizarTrechoLiteral(text, input.transcription);
+    if (['C1', 'C2', 'C4', 'N1'].includes(key) && turns.indexOf(turn) <= withdrawn) continue;
+    const evidence = key === 'C2' ? requestEvidence(input.transcription, turns, turns.indexOf(turn)) : text;
+    if (!evidence) continue;
+    const original = localizarTrechoLiteral(evidence, input.transcription);
     if (original) answers[key] = original;
     if (key === 'G2' && original) {
       const other = turns.find(t => t.text === proposed.G2_other && distinctParticipants(turn, t));
@@ -160,8 +182,15 @@ export function composeQualification(input: QualificationInput, proposed: Answer
   const modality = answers.G1 ? 'pontual' : 'consultivo';
   const trigger = Boolean(answers.B1 && answers.B3);
   const deep = Boolean(answers.A2 || answers.A3 || answers.A4);
-  const intent = Boolean(answers.G2 && answers.A1 && (answers.C1 || answers.C2 || answers.C4 ||
-    (modality === 'pontual' && trigger)));
+  // Prazo e consequência medem urgência. O pedido precisa estar vinculado
+  // à mesma dor para contar como ação. Sem vínculo continua visível na fonte.
+  const requestLinked = Boolean(answers.C2 && proposed.C2 === linkedRequest);
+  // O mesmo pedido não pode contornar o teste de escopo como C1 ou C4.
+  for (const key of ['C1', 'C4']) {
+    const text = answers[key];
+    if (text && (text === proposed.C2 || commercialCue(text)) && !(requestLinked && text === answers.C2)) delete answers[key];
+  }
+  const intent = Boolean(answers.G2 && answers.A1 && (answers.C1 || requestLinked || answers.C4));
 
   function category() {
     if (attribution === 'ausente') return 'sem_atribuicao';
@@ -171,23 +200,32 @@ export function composeQualification(input: QualificationInput, proposed: Answer
     if (deep) return trigger ? 'dor_profunda_com_gatilho' : 'dor_profunda';
     return 'dor';
   }
-  const proposalSpan = findProposal(input.transcription, turns);
+  // A busca lexical isolada permanece apenas como pista no detalhe.
+  const proposalSpan = answers.N1 || answers.C2 ? undefined
+    : findProposal(input.transcription, turns.slice(withdrawn + 1))?.span;
   return { category: category(), attribution, answers, modality, trigger, intent,
+    ...(answers.C2 ? { requestLinked } : {}),
     ...(proposalSpan ? { proposalSpan } : {}) };
 }
 
 // Sinal de acompanhamento separado das respostas. Uma proposta em negociação
 // pode se referir a outro serviço da mesma conversa ou à continuidade de um projeto.
-function findProposal(transcription: string, turns: Turn[]): [number, number] | undefined {
+export function screenConversation(transcription: string) {
+  const { turns } = readTurns({ transcription, title: '', pain: '', sides: {} });
+  const last = turns.findLastIndex(t => retractsAction(t.text));
+  return findProposal(transcription, turns.slice(last + 1));
+}
+
+function findProposal(transcription: string, turns: Turn[]) {
+  let mention: [number, number] | undefined;
   for (const { text } of turns) {
-    if (text.length > 600 || DENIED_INTENT.test(text) || CLOSED_OR_HYPOTHETICAL.test(text)) continue;
-    const comparison = /\b(?:conversando|negociando|cotando|comparando|avaliando)\b.{0,60}\b(?:outras consultorias|fornecedores|outros prestadores)\b/i.test(text);
-    const proposal = /\b(?:propostas?|cotação|orçamento comercial)\b/i.test(text) &&
-      /\b(?:comercial|envi\w*|mand\w*|receb\w*|prepar\w*|solicit\w*|aguard\w*|fech\w*|apresent\w*|fa[çz]\w*|elabor\w*)\b/i.test(text);
-    const request = /\b(?:encaminh\w*|envi\w*|mand\w*|solicit\w*|precis[oa]|precisamos|aguard\w*)\b.{0,45}\b(?:escopo|orçamento|cotação)\b/i.test(text);
-    if (!comparison && !proposal && !request) continue;
-    if (!localizarTrechoLiteral(text, transcription)) continue;
+    const cue = commercialCue(text);
+    if (!cue || !localizarTrechoLiteral(text, transcription)) continue;
     const start = transcription.indexOf(text);
-    return [start, start + text.length];
+    if (start < 0) continue;
+    const span: [number, number] = [start, start + text.length];
+    if (cue === 'pedido') return { cue, span };
+    mention ??= span;
   }
+  return mention ? { cue: 'mencao' as const, span: mention } : undefined;
 }

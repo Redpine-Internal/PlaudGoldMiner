@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { composeQualification as compose, type QualificationInput } from '@/lib/qualification/engine';
+import { composeQualification as compose, screenConversation, type QualificationInput } from '@/lib/qualification/engine';
 
 const G2 = 'Como vocês controlam as perdas na linha?';
 const A1 = 'Temos dificuldade com falhas na linha.';
@@ -43,11 +43,14 @@ describe('composição de FR-12', () => {
     });
   });
 
-  it('aplica o atalho somente ao escopo fechado e reconhece pedido em forma de pergunta', () => {
+  it('separa urgência de ação e exige o vínculo do pedido com a dor', () => {
     expect(composeQualification(input, { G2, G1, A1, B1, B3 })).toMatchObject({
-      category: 'intencao_com_gatilho', modality: 'pontual', intent: true,
+      category: 'dor', modality: 'pontual', trigger: true, intent: false,
     });
-    for (const extra of [{ C1 }, { C2 }, { C4 }]) {
+    const facts = { G2, G2_other: A1, A1, C2 };
+    expect(compose(input, facts)).toMatchObject({ requestLinked: false, intent: false, answers: { C2 } });
+    expect(compose(input, facts, C2)).toMatchObject({ requestLinked: true, intent: true });
+    for (const extra of [{ C1 }, { C4 }]) {
       expect(composeQualification(input, { A1, G2, ...extra }).category).toBe('intencao');
     }
   });
@@ -137,7 +140,7 @@ describe('composição de FR-12', () => {
   it('mesmo com fala não atribuída, preserva apenas os fatos permitidos', () => {
     const answers = { G2, A1, A2, A3: A2, B1, B2, B3, C1, C2, C3, C4, C5, D1, E3, G1 };
     const result = composeQualification({ ...input, sides: {} }, answers);
-    expect(result.answers).toEqual({ A2, A3: A2, B1, B2, B3, C4, E3 });
+    expect(result.answers).toEqual({ A2, A3: A2, B1, B2, B3, E3 });
     expect(result.category).toBe('sem_atribuicao');
   });
 
@@ -160,5 +163,105 @@ describe('composição de FR-12', () => {
     expect(result.attribution).toBe('inferido');
     expect(result.answers).toEqual({ G2: consultant, G2_other: client, A1: client });
     expect(composeQualification({ ...input, transcription: G2 + '\n' + A1 }, { G2, A1 }).attribution).toBe('ausente');
+  });
+});
+
+describe('contraprovas de negociação', () => {
+  const caseWith = (text: string) => ({
+    ...input, transcription: `Speaker 1: ${G2}\nSpeaker 2: ${A1} ${text}`,
+  });
+  const facts = { G2, G2_other: A1, A1 };
+
+  it.each(['Não temos orçamento interno, por isso preciso que nos mandem uma proposta formal.',
+    'Podem encaminhar uma proposta?', 'Precisamos de uma proposta.',
+    'Vocês poderiam nos passar um orçamento para treinar a equipe?',
+    'Envie uma cotação do curso, pois ainda não definimos a data.',
+    'É possível cotar o curso para vinte pessoas?', 'Mandem a proposta.', 'Solicito cotação.'])(
+    'preserva o pedido literal mesmo sem previsão de C2 · %s', text => {
+      const data = caseWith(text);
+      const result = compose(data, facts);
+      expect(data.transcription.slice(...result.proposalSpan!)).toBe(text);
+      expect(result.intent).toBe(false);
+      expect(compose(data, { ...facts, C2: text }, text).intent).toBe(true);
+    });
+
+  it.each(['Não mandem a proposta.', 'Se o conselho aprovar, pediremos uma proposta.',
+    'Já enviamos a proposta para o nosso cliente.', 'Vocês receberam a proposta da concorrência?',
+    'Como exemplo, podem enviar a proposta?', 'Não precisamos de orçamento.'])(
+    'rejeita um falso pedido mesmo diante de julgamento positivo · %s', text => {
+      const result = compose(caseWith(text), { ...facts, C2: text }, text);
+      expect(result.answers.C2).toBeUndefined();
+      expect(result.proposalSpan).toBeUndefined();
+      expect(result.intent).toBe(false);
+    });
+
+  it('preserva a pista de outro tema sem transferir a intenção', () => {
+    const request = 'Podem mandar proposta de jardinagem?';
+    const result = compose(caseWith(request), { ...facts, C2: request }, C2);
+    expect(result).toMatchObject({ intent: false, requestLinked: false, answers: { C2: request } });
+  });
+
+  it('respeita desistência e permite um novo pedido posterior', () => {
+    const text = C2 + ' Não vamos seguir, obrigado.';
+    const result = compose(caseWith(text), { ...facts, C2 }, C2);
+    expect(result.intent).toBe(false);
+    expect(result.answers.C2).toBeUndefined();
+    expect(result.proposalSpan).toBeUndefined();
+    const next = 'Podem mandar outro orçamento?';
+    const reopened = caseWith(text + ' ' + next);
+    expect(compose(reopened, { ...facts, C2: next }, next).intent).toBe(true);
+  });
+
+  it.each(['Não queremos mais a proposta.', 'Pode desconsiderar o pedido anterior.', 'Não precisa enviar a proposta.'])(
+    'remove um pedido retirado · %s', cancel => {
+      const result = compose(caseWith(C2 + ' ' + cancel), { ...facts, C2 }, C2);
+      expect(result.intent).toBe(false);
+      expect(result.proposalSpan).toBeUndefined();
+    });
+
+  it('o cancelamento de uma reunião não retira a proposta', () => {
+    const result = compose(caseWith(C2 + ' Cancelamos a reunião sobre a folha salarial.'), { ...facts, C2 }, C2);
+    expect(result.intent).toBe(true);
+    expect(compose(caseWith(C2 + ' Não precisamos mais de café.'), { ...facts, C2 }, C2).intent).toBe(true);
+  });
+
+  it('não reutiliza um pedido sem vínculo como outro tipo de ação', () => {
+    const text = 'Mandem uma proposta para o jardim.';
+    const result = compose(caseWith(text), { ...facts, C1: text, C2: text, C4: text });
+    expect(result.answers).toEqual({ ...facts, C2: text });
+    expect(result.intent).toBe(false);
+  });
+
+  it.each(['Precisamos revisar a proposta recebida ontem.', 'Gostaria de entender o escopo do nosso contrato atual.'])(
+    'não registra novo pedido por revisão ou esclarecimento · %s', text => {
+      const result = compose(caseWith(text), { ...facts, C2: text }, text);
+      expect(result.answers.C2).toBeUndefined();
+      expect(result.intent).toBe(false);
+    });
+
+  it('ancora o pedido fragmentado sem atravessar um turno ou uma negativa', () => {
+    const object = 'A cotação que vocês vão enviar...';
+    const action = 'Quero que vocês preparem dois itens separados.';
+    const result = (separator: string) => compose(caseWith(object + separator + action), { ...facts, C2: action });
+    expect(result(' ').answers.C2).toBe(object + ' ' + action);
+    expect(result(' Não tenho interesse. ').answers.C2).toBeUndefined();
+    expect(result('\nSpeaker 1: Outra demanda.\nSpeaker 2: ').answers.C2).toBeUndefined();
+  });
+
+  it('sinaliza renegociação sem criar pedido ou exigir uma oportunidade minerada', () => {
+    const line = 'Precisamos rever os ajustes na precificação para o novo programa.';
+    const text = 'Speaker 1: ' + line;
+    const cue = screenConversation(text);
+    expect(cue?.cue).toBe('mencao');
+    expect(text.slice(...cue!.span)).toBe(line);
+    expect(screenConversation('Devemos preparar o orçamento anual.')).toBeUndefined();
+    expect(screenConversation('Envie a proposta. Não vamos prosseguir.')).toBeUndefined();
+  });
+
+  it('não aceita compromisso unilateral da consultoria', () => {
+    const promise = 'Vou agendar com você na próxima quarta.';
+    const result = compose(caseWith('Obrigado.\nSpeaker 1: ' + promise), { ...facts, C4: promise });
+    expect(result.intent).toBe(false);
+    expect(result.answers.C4).toBeUndefined();
   });
 });
