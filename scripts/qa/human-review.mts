@@ -1,0 +1,44 @@
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ZodError } from 'zod';
+import { analyze, prepare } from '@/lib/human-review';
+import { renderReview } from '@/lib/human-review/form';
+
+function read(path: string) {
+  const contents = readFileSync(path === '-' ? 0 : path, 'utf8');
+  try { return JSON.parse(contents); }
+  catch { throw new Error('JSON inválido. Confira a entrada.'); }
+}
+
+function main([command, input, ...args]: string[]) {
+  if (command === 'prepare' && input && args.length >= 1 && args.length <= 4) {
+    const [output, size = '24', seed, cutoff] = args;
+    const repo = realpathSync(fileURLToPath(new URL('../../', import.meta.url)));
+    const parent = realpathSync(dirname(resolve(output)));
+    if (!isAbsolute(output) || parent === repo || parent.startsWith(repo + sep))
+      throw new Error('Use um caminho absoluto fora do repositório para a saída.');
+    const { blind, key } = prepare(read(input), Number(size), seed, cutoff);
+    mkdirSync(output, { mode: 0o700 });
+    const options = { mode: 0o600, flag: 'wx' };
+    writeFileSync(join(output, 'gabarito.json'), JSON.stringify(key, null, 2), options);
+    writeFileSync(join(output, 'revisao.html'), renderReview(blind), options);
+    console.log(JSON.stringify({ batch: key.batch, selected: key.cases.length, eligibleMeetings: key.eligibleMeetings }));
+    return;
+  }
+  if (command === 'analyze' && input && args.length) {
+    console.log(JSON.stringify(analyze(read(input), args.map(read)), null, 2));
+    return;
+  }
+  throw new Error('Uso: prepare entrada.json pasta [tamanho] [seed] [corte] | analyze gabarito.json revisor.json [...]');
+}
+
+try { main(process.argv.slice(2)); }
+catch (error) {
+  if (error instanceof ZodError) {
+    console.error('Formato inválido em', error.issues.slice(0, 5).map(issue => issue.path.join('.')));
+  } else {
+    console.error(error instanceof Error ? error.message : 'Falha na revisão.');
+  }
+  process.exitCode = 1;
+}
