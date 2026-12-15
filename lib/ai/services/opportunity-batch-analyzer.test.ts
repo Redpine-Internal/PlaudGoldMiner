@@ -68,7 +68,23 @@ beforeEach(() => {
   responses.length = 0;
   vi.spyOn(client, 'isTypeSafeConfigured').mockReturnValue(false);
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+it.each([undefined, 'false', 'true'])('isola as regras de qualificação na mineração com flag %s', async flag => {
+  vi.stubEnv('COMMERCIAL_QUALIFICATION_ENABLED', flag);
+  let seen = '';
+  responses.push(({ system }: { system: string }) => {
+    seen = system;
+    return { opportunities: [] };
+  });
+  const result = await analyzeOpportunityBatch([conv('a'), conv('b')]);
+  expect(result.success).toBe(true);
+  expect(seen).toContain('Regras dos campos');
+  expect(seen.includes('Formule uma dor central')).toBe(flag === 'true');
+});
 
 describe('regra de recorrência', () => {
   it('não soma negócios homônimos com dores ou tipos distintos', async () => {

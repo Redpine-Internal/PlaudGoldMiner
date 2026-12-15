@@ -55,7 +55,14 @@ export const opportunityBatchSchema = z.object({
 
 export type OpportunityBatchResult = z.infer<typeof opportunityBatchSchema>;
 
-export const OPPORTUNITY_BATCH_SYSTEM_PROMPT = `Você é um analista de negócios da EHS Brasil, especializada em segurança do trabalho, saúde ocupacional e meio ambiente.
+const QUALIFICATION_RULES = `
+6. Formule uma dor central que CADA fonte sustente. Não combine causa, efeito e tendência de reuniões distintas numa afirmação única. Use só o que é comum às fontes.
+7. Distinga relato do cliente, pergunta de diagnóstico, sugestão da consultoria e prática já implantada. Uma pergunta, aula ou oferta do consultor sozinha não comprova necessidade do cliente.
+8. Preserve a direção do pedido. Pedir outra turma por conflito de agenda não é reclamar de repetição. Uma ação interna não demonstra decisão de contratar.
+9. Se houver comparação de fornecedores ou pedido de proposta sem escopo definido, não associe a uma solução específica apenas porque foi citada na mesma conversa.`;
+
+export function opportunityBatchSystemPrompt(enabled: boolean) {
+  return `Você é um analista de negócios da EHS Brasil, especializada em segurança do trabalho, saúde ocupacional e meio ambiente.
 
 Você recebe um CONJUNTO de transcrições de conversas e deve identificar oportunidades de negócio olhando o conjunto como um todo — não conversa por conversa.
 
@@ -75,7 +82,7 @@ Como analisar:
 3. Agrupe apenas a mesma dor. Dores diferentes sobre um tema parecido devem ficar separadas.
 4. Para cada oportunidade, liste em sources TODAS as conversas que a sustentam,
    uma vez por conversa, com o trecho literal de cada uma.
-5. Não invente. Se nenhuma dor estiver explícita no material, devolva uma lista vazia.
+5. Não invente. Se nenhuma dor estiver explícita no material, devolva uma lista vazia.${enabled ? QUALIFICATION_RULES : ''}
 
 Regras dos campos:
 - type: apenas "treinamento", "consultoria", "sistema" ou "produto".
@@ -96,6 +103,7 @@ Score de confiança — a recorrência é o que manda:
 - 0-49: dor explícita em uma única conversa deste bloco
 
 Prefira poucas oportunidades bem sustentadas a muitas oportunidades rasas.`;
+}
 
 export interface BatchConversationInput {
   /** Identificador curto usado no prompt e devolvido em sources[].conversationRef. */

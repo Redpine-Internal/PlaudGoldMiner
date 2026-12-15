@@ -25,12 +25,15 @@ export async function loadSource(id: string) {
 }
 
 export function publicSource(s: Source) {
-  const { spans, ...flags } = s.evidence ?? { spans: {} };
+  const { spans, proposalSpan, ...flags } = s.evidence ?? { spans: {}, proposalSpan: undefined };
   const answers = Object.fromEntries(Object.entries(spans).map(([key, [start, end]]) =>
     [key, s.transcription.slice(start, end)]));
   return {
     meetingId: s.id, sourceTitle: s.source_title, revision: s.revision,
-    result: s.evidence ? { category: s.category, attribution: s.attribution, ...flags, answers } : null,
+    result: s.evidence ? {
+      category: s.category, attribution: s.attribution, ...flags, answers,
+      ...(proposalSpan ? { proposalExcerpt: s.transcription.slice(...proposalSpan) } : {}),
+    } : null,
   };
 }
 

@@ -353,16 +353,17 @@ const NovosNegociosPage = () => {
         },
         data?.qualificationEnabled ? {
           kind: "status",
-          title: "Atribuição do falante",
+          title: "Qualificação",
           value: f.attribution,
           onChange: (v) => setF({ attribution: v }),
           options: [
-            { value: "", label: "Todas por data" },
+            { value: "", label: "Pipeline por data" },
+            { value: "proposta", label: "Negociação a conferir" },
             { value: "marcado", label: "Marcado" },
             { value: "inferido", label: "Inferido" },
             { value: "ausente", label: "Ausente" },
             { value: "pendente", label: "Aguardando avaliação" },
-            { value: "exposicao", label: "Fora do pipeline" },
+            { value: "exposicao", label: "Diálogo não confirmado" },
           ],
         } : {
           kind: "segmented",

@@ -1,25 +1,20 @@
 # Qualificação de oportunidades — metodologia
 
-A FR-12 está em validação. O serviço fica desligado por padrão até a revisão humana.
+A FR-12 está em validação. O serviço fica desligado por padrão. A avaliação do piloto foi feita por agentes de IA.
 
-## Por que o score atual não serve
+## O que a qualificação procura medir
 
-`app_opportunities.score` é 0-100, e o prompt que o produz define as faixas por
-**contagem de conversas** (`lib/ai/prompts/opportunity-batch.ts`: "90-100 = dor
-em 4+ conversas, 70-89 = 3 conversas"). Ou seja, mede volume de dor mencionada.
+O prompt de mineração em lote usa a recorrência da dor como base para o
+`score` de 0 a 100. Uma dor pode ser frequente em reuniões de consultoria
+sem que o cliente esteja buscando contratar outro serviço. A FR-12 examina
+se o cliente relatou o problema e manifestou intenção de agir sobre ele.
+Mesmo com intenção, a solução pode ser interna.
 
-Neil Rackham (Huthwaite, 35.000 chamadas, 12 anos) mediu exatamente isso e
-concluiu que, **em vendas grandes, volume de dor implícita não prediz
-fechamento**. O que prediz é a transição para dor explícita — o cliente
-manifestando intenção de resolver. Consultoria de SST, com ticket médio-alto e
-ciclo longo, está nesse regime.
-
-O score não está mal calibrado. Mede a variável que a pesquisa mostrou não ser
-preditiva.
-
-Além disso: **nenhuma metodologia de qualificação define escala numérica.**
-BANT, MEDDIC, SPIN e Sandler definem critérios binários ou qualitativos. Os
-"scorecards 0-100" são invenção de fornecedores de CRM, não das metodologias.
+No piloto, a nova regra reconheceu mais diálogos, mas deixou de classificar
+como intenção um pedido de proposta. O cliente podia estar descrevendo uma
+parte da hipótese registrada. Por isso, o sistema destaca o pedido e seu
+trecho de origem separadamente da categoria. A avaliação não sustentou
+substituir o critério atual. Nenhuma das duas leituras estima conversão.
 
 ## Decisões de desenho
 
@@ -172,14 +167,22 @@ transcrição coincidirem. Havendo marcação sem classificação atual, ele ten
 resolver os papéis na fonte selecionada. A análise do negócio considera no
 máximo 64 frases inteiras de até 600 caracteres. Um aviso indica o uso de
 amostra. O serviço confere cada citação contra o texto e rejeita ambiguidades.
-G2 requer um par de falas dos dois lados. São examinados até três pares
+G2 exige duas falas distintas e substantivas, uma do cliente. Um interlocutor
+sem lado definido pode participar da troca sem receber um papel presumido.
+O julgamento de dor própria continua restrito a falas do cliente.
+São examinados até três pares
 próximos. A ausência de confirmação pode decorrer de contexto insuficiente.
 As respostas negativas representam ausência de evidência aceita.
 
 Após validar a atribuição, G2 e A1, a composição distingue intenção com ou
 sem gatilho, dor profunda com ou sem gatilho e dor relatada. Sem A1, o resultado
-é menção. Atribuição ausente impede classificar dor. O recorte **Fora do
-pipeline** conserva os casos sem diálogo confirmado para conferência. A lista
+é menção. Atribuição ausente impede classificar dor. O recorte **Diálogo
+não confirmado** mantém as conversas disponíveis para conferência.
+O filtro **Negociação a conferir** inclui também os casos fora do pipeline.
+Distingue um pedido marcado em C2 de uma referência textual a proposta ou
+comparação de fornecedores. A pista é específica da conversa. Não comprova o
+escopo, a atribuição da dor nem a decisão de compra. A indicação só aparece
+para negócios já avaliados e corresponde à fonte exibida. A lista
 geral é cronológica. Os filtros separam os estados de atribuição e as pendências.
 Não há classificação relativa de mérito por categoria. Os temas usam recorrência
 e a prioridade manual continua independente da avaliação.
@@ -194,15 +197,19 @@ regras exigem atualizar a revisão em `lib/qualification/query.ts`.
 1. Em ambiente isolado, aplique `scripts/migrations/2026-12-15-qualification.sql`
    e habilite `COMMERCIAL_QUALIFICATION_ENABLED=true` no servidor. A IA usa
    `TYPESAFE_API_KEY`. A migração é aditiva e não reprocessa o acervo.
+   A variável também ativa instruções adicionais para novas minerações em
+   lote no Azure. Elas restringem a dor ao que as fontes têm em comum.
+   O piloto avaliou a qualificação de hipóteses existentes pelo TypeSafe.
+   O efeito das novas instruções de mineração ainda não foi medido em dados reais.
 2. Execute `npm test`, `npm run typecheck`, `npm run lint` e `npm run build`.
    Com Playwright disponível como no [roteiro de acessibilidade](./acessibilidade.md),
    use `node scripts/qa/qualification-browser.mjs` sobre o build de teste.
-3. Compare os resultados com a [revisão humana cega](./revisao-humana.md).
+3. Compare os resultados com a [revisão cega por tipo de avaliador](./revisao-humana.md).
    Separe a cobertura da identificação de falantes, a precisão dos sinais
    individuais e a parcela que passa pelas condições da categoria. Uma amostra
    usada para corrigir o motor serve para diagnóstico. A generalização precisa
    de avaliação independente em dados separados.
-4. A decisão de ativar em produção depende da avaliação humana. Com a variável
+4. A avaliação automática do piloto não sustentou substituir o critério de produção. Com a variável
    ausente ou falsa, o servidor usa a apresentação anterior e dispensa a tabela.
    Reverter a configuração mantém os resultados armazenados.
 

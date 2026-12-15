@@ -11,6 +11,7 @@ try {
     page.on('pageerror', error => errors.push(error.message));
     const source = { meetingId: 'demo', revision: 'r1', sourceTitle: 'Origem sintética', result: null };
     let attempts = 0;
+    let followed = false;
     await page.route('**/*', async route => {
       const request = route.request();
       const { origin, pathname } = new URL(request.url());
@@ -18,6 +19,11 @@ try {
       if (pathname.startsWith('/_next/static/')) return route.fulfill({ path: '.next/' + pathname.slice(7) });
       if (pathname === '/novos-negocios') return route.fulfill({ path: '.next/server/app/novos-negocios.html', contentType: 'text/html' });
       const send = (json, status = 200) => route.fulfill({ status, json });
+      if (pathname === '/api/opportunities' && new URL(request.url()).searchParams.get('attribution') === 'proposta') {
+        followed = true;
+        source.result = { category: 'mencao', attribution: 'marcado', request: true, proposalMention: true,
+          answers: { C2: 'Podem encaminhar o escopo?' } };
+      }
       if (pathname === '/api/opportunities') return send({
         qualificationEnabled: true, total: 1, counts: { nova: 1 },
         data: [{ id: 'teste', title: 'Entrega', pain: 'Atraso', type: 'produto', status: 'nova', score: 95,
@@ -52,6 +58,10 @@ try {
     await page.getByText('Dor profunda com gatilho, sem intenção observada · falante marcado', { exact: false }).first().waitFor();
     assert.equal(await page.getByRole('dialog').count(), 0);
     assert.equal(await page.getByText(/95%/).count(), 0);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await page.getByText('Negociação a conferir', { exact: true }).first().click();
+    await page.getByText(/Pedido de proposta ou escopo · Menção sem dor/).first().waitFor();
+    assert.equal(followed, true);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     assert.deepEqual(errors, []);
     assert.equal(attempts, 2);

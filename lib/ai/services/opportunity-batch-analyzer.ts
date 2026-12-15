@@ -15,11 +15,12 @@ import {
 } from '../client';
 import {
   opportunityBatchSchema,
-  OPPORTUNITY_BATCH_SYSTEM_PROMPT,
+  opportunityBatchSystemPrompt,
   createOpportunityBatchPrompt,
   type OpportunityBatchResult,
   type BatchConversationInput,
 } from '../prompts/opportunity-batch';
+import { qualificationEnabled } from '@/lib/qualification/query';
 import { anchorEvidence } from '@/lib/ai/services/evidence-anchor';
 import { localizarTrechoLiteral } from '@/lib/ai/excerpt-provenance';
 
@@ -365,7 +366,7 @@ async function runGroup(
       const { object, finishReason } = await generateObject({
         model: azure(DEFAULT_MODEL),
         schema: opportunityBatchSchema,
-        system: OPPORTUNITY_BATCH_SYSTEM_PROMPT,
+        system: opportunityBatchSystemPrompt(qualificationEnabled()),
         prompt: createOpportunityBatchPrompt(inputs),
         maxRetries: 0,
       });

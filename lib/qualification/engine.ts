@@ -10,7 +10,7 @@ export type QualificationInput = {
 };
 
 export const CATEGORY_LABELS: Record<string, string> = {
-  exposicao: 'Exposição sem diálogo confirmado',
+  exposicao: 'Diálogo não confirmado',
   sem_atribuicao: 'Sem atribuição de falante',
   mencao: 'Menção sem dor própria observada',
   intencao_com_gatilho: 'Intenção com gatilho',
@@ -49,6 +49,8 @@ type Answers = Partial<Record<string, string>>;
 export type Qualification = {
   category: string;
   sampled?: boolean;
+  /** Pista da conversa, independente da hipótese de dor. Nunca promove a categoria. */
+  proposalSpan?: [number, number];
   attribution: 'marcado' | 'inferido' | 'ausente';
   answers: Answers;
   modality: 'pontual' | 'consultivo';
@@ -56,7 +58,7 @@ export type Qualification = {
   intent: boolean;
 };
 
-type Turn = { text: string; side: Side };
+type Turn = { text: string; side: Side; speaker: string | null };
 const MARKER = /^(Speaker\s+\d+):\s*/i;
 const SIDE_INDEPENDENT = new Set(['A2', 'A3', 'B1', 'B2', 'B3', 'C4', 'E1', 'E2', 'E3']);
 
@@ -74,8 +76,15 @@ function inferredSide(line: string): Side {
   return 'indeterminado';
 }
 
-function substantive(turn: Turn) {
+export function substantive(turn: Turn) {
   return (turn.text.match(/\p{L}+/gu)?.length ?? 0) >= 4;
+}
+
+// G2 verifica participação. Não atribui ao interlocutor um lado que a
+// classificação não resolveu. A1 e C1/C2 continuam exigindo fala do cliente.
+export function distinctParticipants(a: Turn, b: Turn) {
+  if (!a.speaker || !b.speaker || a.speaker === b.speaker) return false;
+  return a.side !== b.side && (a.side === 'cliente' || b.side === 'cliente');
 }
 
 export function readTurns(input: QualificationInput) {
@@ -93,11 +102,14 @@ export function readTurns(input: QualificationInput) {
     if (side === 'indeterminado') unresolved += text.length;
     // Preservar frases inteiras, inclusive negações, dentro do mesmo turno.
     for (const sentence of text.split(/(?<=[.!?])\s+/)) {
-      if (sentence) turns.push({ text: sentence, side: side === 'consultora' ? 'consultoria' : side });
+      if (sentence) turns.push({
+        text: sentence, side: side === 'consultora' ? 'consultoria' : side,
+        speaker: marked ? speaker?.[1] ?? null : side === 'indeterminado' ? null : side,
+      });
     }
   }
   const sides = new Set(turns.filter(substantive).map((turn) => turn.side));
-  const dialogue = sides.has('cliente') && sides.has('consultoria');
+  const dialogue = sides.has('cliente') && (sides.has('consultoria') || (marked && sides.has('indeterminado')));
   // Mesmo limite de fala sem atribuição adotado na medição de FR-10.
   let attribution: Qualification['attribution'] = 'ausente';
   if (marked && total && unresolved <= total * MAX_INDETERMINATE_SHARE) attribution = 'marcado';
@@ -107,19 +119,21 @@ export function readTurns(input: QualificationInput) {
 
 const DENIED_PAIN = /\b(?:não (?:temos|há|existe|enfrentamos|é|sofremos)(?: mais)?(?: um| uma| nenhum| nenhuma)?|sem|nenhum|nenhuma) (?:problema|dificuldade|risco|dor)/i;
 const DENIED_INTENT = /\b(?:não|nunca|jamais|nenhum|nenhuma|sem interesse)\b/i;
+const CLOSED_OR_HYPOTHETICAL = /\b(?:recusad[ao]s?|cancelad[ao]s?|rejeitad[ao]s?|descartad[ao]s?|recusamos|cancelamos|rejeitamos|exemplo|hipotétic[ao])\b/i;
+const SCOPE_UNCLEAR = /\b(?:outr[ao] (?:projeto|serviço|assunto|contrato|necessidade|demanda|empresa)|sem escopo|escopo.{0,18}(?:indefinido|em aberto|a definir|incerto|pendente|não definido))\b/i;
 const REQUESTS = new Set(['C2', 'C3', 'C5']);
 
 function admissible(key: string, turn: Turn, attribution: Qualification['attribution']) {
   const text = turn.text;
-  if (key === 'G2') return turn.side !== 'indeterminado' && substantive(turn);
+  if (key === 'G2') return !!turn.speaker && substantive(turn);
   if (text.includes('?') && !REQUESTS.has(key)) return false;
-  if (key === 'C4' && DENIED_INTENT.test(text)) return false;
+  if (['C1', 'C2', 'C4'].includes(key) &&
+      (DENIED_INTENT.test(text) || CLOSED_OR_HYPOTHETICAL.test(text) || SCOPE_UNCLEAR.test(text))) return false;
   if (SIDE_INDEPENDENT.has(key)) return true;
   if (attribution === 'ausente' || turn.side !== 'cliente') return false;
   if (attribution === 'inferido' && (key === 'A5' || key === 'D1')) return false;
   // "Não temos controle" pode ser dor, "não temos problema" não a comprova.
   if (key === 'A1' && DENIED_PAIN.test(text)) return false;
-  if ((key === 'C1' || key === 'C2') && DENIED_INTENT.test(text)) return false;
   return true;
 }
 
@@ -136,7 +150,7 @@ export function composeQualification(input: QualificationInput, proposed: Answer
     const original = localizarTrechoLiteral(text, input.transcription);
     if (original) answers[key] = original;
     if (key === 'G2' && original) {
-      const other = turns.find(t => t.text === proposed.G2_other && t.side !== turn.side);
+      const other = turns.find(t => t.text === proposed.G2_other && distinctParticipants(turn, t));
       if (other && admissible('G2', other, attribution) && localizarTrechoLiteral(other.text, input.transcription)) {
         answers.G2_other = other.text;
       } else delete answers.G2;
@@ -157,5 +171,23 @@ export function composeQualification(input: QualificationInput, proposed: Answer
     if (deep) return trigger ? 'dor_profunda_com_gatilho' : 'dor_profunda';
     return 'dor';
   }
-  return { category: category(), attribution, answers, modality, trigger, intent };
+  const proposalSpan = findProposal(input.transcription, turns);
+  return { category: category(), attribution, answers, modality, trigger, intent,
+    ...(proposalSpan ? { proposalSpan } : {}) };
+}
+
+// Sinal de acompanhamento separado das respostas. Uma proposta em negociação
+// pode se referir a outro serviço da mesma conversa ou à continuidade de um projeto.
+function findProposal(transcription: string, turns: Turn[]): [number, number] | undefined {
+  for (const { text } of turns) {
+    if (text.length > 600 || DENIED_INTENT.test(text) || CLOSED_OR_HYPOTHETICAL.test(text)) continue;
+    const comparison = /\b(?:conversando|negociando|cotando|comparando|avaliando)\b.{0,60}\b(?:outras consultorias|fornecedores|outros prestadores)\b/i.test(text);
+    const proposal = /\b(?:propostas?|cotação|orçamento comercial)\b/i.test(text) &&
+      /\b(?:comercial|envi\w*|mand\w*|receb\w*|prepar\w*|solicit\w*|aguard\w*|fech\w*|apresent\w*|fa[çz]\w*|elabor\w*)\b/i.test(text);
+    const request = /\b(?:encaminh\w*|envi\w*|mand\w*|solicit\w*|precis[oa]|precisamos|aguard\w*)\b.{0,45}\b(?:escopo|orçamento|cotação)\b/i.test(text);
+    if (!comparison && !proposal && !request) continue;
+    if (!localizarTrechoLiteral(text, transcription)) continue;
+    const start = transcription.indexOf(text);
+    return [start, start + text.length];
+  }
 }

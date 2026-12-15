@@ -76,6 +76,55 @@ describe('composição de FR-12', () => {
     expect(composeQualification({ ...input, sides: {} }, { C4 }).intent).toBe(false);
   });
 
+  it('separa participação de autoria e exige cliente identificado para a dor', () => {
+    const question = 'Quais controles vocês usam?';
+    const data = { ...input, sides: { 'Speaker 2': 'cliente' as const },
+      transcription: 'Speaker 1: ' + question + '\nSpeaker 2: ' + A1.repeat(5) + ' ' + C1 };
+    const response = A1.repeat(5);
+    const facts = { G2: question, G2_other: response, A1: response, C1 };
+    expect(compose(data, facts)).toMatchObject({ category: 'intencao', attribution: 'marcado' });
+    expect(compose(data, { ...facts, A1: question }).answers.A1).toBeUndefined();
+    const single = { ...data, transcription: data.transcription.replace('Speaker 1:', 'Speaker 2:') };
+    expect(compose(single, facts).answers.G2).toBeUndefined();
+    const sameSide = { ...data, sides: { ...data.sides, 'Speaker 1': 'cliente' as const } };
+    expect(compose(sameSide, facts).answers.G2).toBeUndefined();
+  });
+
+  it('mantém a negociação de escopo incerto sem promover a hipótese de dor', () => {
+    for (const line of ['Estamos comparando outros prestadores.', 'Eu te envio a proposta na sexta.']) {
+      const data = { ...input, transcription: 'Speaker 1: ' + line + '\nSpeaker 2: Obrigado.' };
+      const result = compose(data, {});
+      expect(result.proposalSpan).toBeDefined();
+      expect(data.transcription.slice(...result.proposalSpan!)).toBe(line);
+      expect(result.intent).toBe(false);
+      expect(result.answers).toEqual({});
+    }
+    for (const line of ['Não vamos mandar proposta.', 'A proposta comercial foi cancelada.',
+      'Vou mandar proposta.\nSpeaker 2: Vou mandar proposta.']) {
+      expect(compose({ ...input, transcription: 'Speaker 1: ' + line }, {}).proposalSpan).toBeUndefined();
+    }
+  });
+
+  it('não soma ao negócio pedidos fora do escopo, negados ou sem definição', () => {
+    for (const line of ['A proposta comercial foi rejeitada.', 'Reunião cancelada com a gestão na sexta.',
+      'Mandem uma proposta, mas o escopo está indefinido.', 'Pode enviar uma proposta para outro projeto de jardinagem?']) {
+      const result = composeQualification({ ...input, transcription: input.transcription + ' ' + line },
+        { A1, G2, C1: line, C2: line, C4: line });
+      expect(result.category).toBe('dor');
+      expect(result.intent).toBe(false);
+      expect(result.answers.C2).toBeUndefined();
+    }
+  });
+
+  it('recupera um pedido de escopo ou orçamento mesmo sem C2 confirmado', () => {
+    for (const line of ['Podem encaminhar o escopo?', 'Preciso de orçamento.']) {
+      const result = compose({ ...input, transcription: 'Speaker 2: ' + line }, {});
+      expect(result.proposalSpan).toBeDefined();
+      expect(result.answers.C2).toBeUndefined();
+      expect(result.intent).toBe(false);
+    }
+  });
+
   it('não aceita uma exposição nem uma confirmação breve como diálogo', () => {
     for (const reply of ['', '\nSpeaker 2: Sim.']) {
       const transcription = 'Speaker 1: ' + G2 + reply;

@@ -109,6 +109,32 @@ describe.skipIf(!postgresAvailable)('FR-12 no PostgreSQL', () => {
     expect((await response.json()).data).toMatchObject({ pipeline: [], kpis: { opportunities: 0 } });
   });
 
+  it('recupera a referência comercial ainda fora do pipeline e invalida o trecho após edição', async () => {
+    const line = 'Estamos comparando fornecedores.';
+    await cluster.pool.query('UPDATE meetings SET transcription=$1 WHERE id=$2', [line, first]);
+    judge.mockResolvedValue({ ...decision, category: 'exposicao', answers: {}, proposalSpan: [0, line.length] });
+    const response = await post((await read()).data.revision);
+    expect((await response.json()).data.result.proposalExcerpt).toBe(line);
+    expect((await items()).total).toBe(0);
+    const flagged = await items('attribution=proposta&view=tema');
+    expect(flagged.data[0].qualification.proposalMention).toBe(true);
+    expect(JSON.stringify(flagged)).not.toContain(line);
+    await cluster.pool.query('UPDATE meetings SET transcription=$1 WHERE id=$2', [text, first]);
+    expect((await items('attribution=proposta')).total).toBe(0);
+    expect((await read()).data.result).toBeNull();
+  });
+
+  it('preserva o pedido do cliente mesmo sem confirmação da hipótese de dor', async () => {
+    const ask = 'Vocês podem enviar um escopo?';
+    await cluster.pool.query('UPDATE meetings SET transcription=$1 WHERE id=$2', [text + ' ' + ask, first]);
+    judge.mockResolvedValue({ ...decision, category: 'mencao', answers: { C2: ask } });
+    const response = await post((await read()).data.revision);
+    expect((await response.json()).data.result).toMatchObject({ intent: false, answers: { C2: ask } });
+    const flagged = await items('attribution=proposta');
+    expect(flagged.data[0].qualification).toMatchObject({ request: true, category: 'mencao' });
+    expect(JSON.stringify(flagged)).not.toContain(ask);
+  });
+
   it('não grava após indisponibilidade ou edição concorrente', async () => {
     const { data } = await read();
     judge.mockRejectedValueOnce(new Error('detalhe privado'));

@@ -25,7 +25,10 @@ export function opportunityFilters(searchParams: URLSearchParams) {
     values.push(attribution);
     filters.push(`COALESCE(${qualificationSql()}->>'attribution', 'pendente') = $${values.length}`);
   }
-  if (qualificationEnabled()) {
+  if (qualificationEnabled() && attribution === 'proposta') {
+    // Recorte de acompanhamento, inclusive se G2 não for conclusivo.
+    filters.push(`(${qualificationSql()}->>'proposalMention') = 'true'`);
+  } else if (qualificationEnabled()) {
     const guard = inPipelineSql('o');
     filters.push(attribution === 'exposicao' ? `NOT (${guard})` : guard);
   }

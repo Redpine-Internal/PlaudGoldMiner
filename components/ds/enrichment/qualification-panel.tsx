@@ -7,7 +7,7 @@ import { QUESTIONS, type Qualification } from '@/lib/qualification/engine';
 import { qualificationLabel } from '@/lib/qualification/presentation';
 
 type Preview = {
-  meetingId: string; sourceTitle: string | null; revision: string; result: Qualification | null;
+  meetingId: string; sourceTitle: string | null; revision: string; result: (Qualification & { proposalExcerpt?: string }) | null;
 };
 
 export function QualificationPanel({ id, followSource }: {
@@ -45,6 +45,15 @@ export function QualificationPanel({ id, followSource }: {
     <p role="status">{busy ? 'Analisando a conversa…' : result ?
       qualificationLabel({ ...result, meetingId }) : 'Aguardando avaliação'}</p>
     {result ? <>
+      {result.answers.C2 || result.proposalExcerpt ? <div>
+        <strong>{result.answers.C2 ? 'Pedido de proposta ou escopo' : 'Negociação a conferir na conversa'}</strong>
+        <blockquote style={{ margin: '8px 0' }}>“{result.answers.C2 || result.proposalExcerpt}”</blockquote>
+        <p>{result.answers.C2 && result.intent
+          ? 'Confirme o escopo, o destinatário e o prazo de retorno.'
+          : 'Confira quem fez o pedido e se o escopo corresponde a este negócio. A menção pode se referir a outro serviço.'}</p>
+      </div> : null}
+      {result.intent && !result.answers.C2 && <p>Há indícios de intenção de agir. Verifique se a solução será interna ou se há interesse em contratar.</p>}
+      {result.category === 'exposicao' && <p>O diálogo não pôde ser confirmado. A conversa continua disponível para consulta fora do pipeline.</p>}
       {result.sampled && <p>A IA avaliou uma seleção de frases da transcrição.</p>}
       <details>
         <summary>Conferir evidências da IA</summary>
