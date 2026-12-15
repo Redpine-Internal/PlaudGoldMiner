@@ -1,5 +1,5 @@
 import { commercialCue } from '@/lib/qualification/commercial-signals';
-import { localizarTrechoLiteral } from '@/lib/ai/excerpt-provenance';
+import { lerProcedencia, localizarTrechoLiteral } from '@/lib/ai/excerpt-provenance';
 import { ask, MAX_CHOICE_OPTIONS, type AnyQuestion } from '@/lib/ai/typesafe-client';
 import {
   candidateId, EXISTS_THRESHOLD, MIN_CHOICE_CONFIDENCE,
@@ -11,6 +11,29 @@ import {
 const MAX_ROWS = Math.min(64, MAX_CHOICE_OPTIONS - 1); // Reservar uma opção para "nenhum".
 const ERROR = 'Qualificação indisponível.';
 
+// A citação só orienta a amostragem. Mesmo com o marcador legado, exigir
+// localização literal única na fonte atual. Nunca enviar a hipótese como fala.
+function excerptCenter(input: QualificationInput, turns: ReturnType<typeof readTurns>['turns']) {
+  const { texto } = lerProcedencia(input.excerpt ?? null);
+  const original = localizarTrechoLiteral(texto, input.transcription);
+  if (!original) return -1;
+  const start = input.transcription.indexOf(original);
+  const end = start + original.length;
+  let cursor = 0;
+  let first = -1;
+  let last = -1;
+  for (const [index, { text }] of turns.entries()) {
+    const offset = input.transcription.indexOf(text, cursor);
+    if (offset < 0 || offset >= end) break;
+    cursor = offset + text.length;
+    if (cursor <= start) continue;
+    if (first === -1) first = index;
+    last = index;
+  }
+  // Preservar a pergunta anterior e, quando couber, uma frase após a citação.
+  return Math.min(first + 6, Math.max(first, last - 5));
+}
+
 // O teto do Choice é por pergunta. Em conversas longas, manter uma amostra
 // da conversa inteira e os trechos mais ligados ao tema, com seus vizinhos.
 // Os índices originais mostram as lacunas. Uma frase nunca é cortada no meio.
@@ -21,7 +44,13 @@ function candidates(input: QualificationInput, turns: ReturnType<typeof readTurn
 
   const words = new Set((input.title + ' ' + input.pain).toLowerCase().match(/\p{L}{5,}/gu));
   const selected = new Set<number>();
-  const sample = Math.floor(MAX_ROWS / 3);
+  const turn = excerptCenter(input, turns);
+  const center = rows.findIndex(row => row.index === turn);
+  if (center >= 0) {
+    for (let i = center - 6; i <= center + 6; i++) if (rows[i]) selected.add(i);
+  }
+  // Compartilhar o orçamento de contexto com a amostra distribuída.
+  const sample = Math.floor(MAX_ROWS / 3) - selected.size;
   for (let i = 0; i < sample; i++) {
     selected.add(Math.round(i * (rows.length - 1) / (sample - 1)));
   }

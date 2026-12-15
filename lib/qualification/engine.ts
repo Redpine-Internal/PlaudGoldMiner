@@ -7,6 +7,7 @@ export type QualificationInput = {
   title: string;
   pain: string;
   transcription: string;
+  excerpt?: string | null;
   sides: Record<string, Side | 'consultora'>;
 };
 

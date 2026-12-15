@@ -9,14 +9,14 @@ type StoredEvidence = Omit<Qualification, 'answers' | 'category' | 'attribution'
   spans: Record<string, [number, number]>;
 };
 type Source = {
-  title: string; pain: string; transcription: string; id: string; source_title: string;
+  title: string; pain: string; transcription: string; excerpt: string | null; id: string; source_title: string;
   revision: string; sides: unknown; verified: boolean;
   category: string; attribution: Qualification['attribution']; evidence: StoredEvidence | null;
 };
 
 export async function loadSource(id: string) {
   const { rows } = await pool.query<Source>(`
-    SELECT o.title, o.pain, s.id, s.title AS source_title, s.transcription, s.sides,
+    SELECT o.title, o.pain, s.id, s.title AS source_title, s.transcription, s.excerpt, s.sides,
            s.revision, s.verified, q.category, q.attribution, q.evidence
       FROM app_opportunities o CROSS JOIN LATERAL (${qualificationSource('o')}) s
       LEFT JOIN app_opportunity_qualifications q ON q.opportunity_id=o.id AND q.revision=s.revision
@@ -54,7 +54,7 @@ async function currentSides(s: Source): Promise<QualificationInput['sides']> {
 }
 
 export async function evaluate(s: Source) {
-  return qualify({ title: s.title, pain: s.pain, transcription: s.transcription, sides: await currentSides(s) });
+  return qualify({ title: s.title, pain: s.pain, transcription: s.transcription, excerpt: s.excerpt, sides: await currentSides(s) });
 }
 
 // Nunca manter uma conexão aberta durante o julgamento. Comparar a revisão de

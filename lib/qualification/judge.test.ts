@@ -54,6 +54,30 @@ describe('julgamento tipado', () => {
     expect(result.answers.G2_other).toBe('Temos falhas de produção.');
   });
 
+  it('preserva o contexto de uma única citação literal sem enviá-la como metadado', async () => {
+    answer();
+    const rows = Array.from({ length: 300 }, (_, i) => 'Speaker 2: Produção com falhas ' + i + '.');
+    rows[175] = 'Speaker 2: Isso   acontece em julho.';
+    const sample = async (excerpt?: string) => {
+      await qualify({ ...input, transcription: rows.join('\n'), excerpt });
+      const [state, questions] = vi.mocked(ask).mock.calls.at(-1)!;
+      expect(state).not.toHaveProperty('excerpt');
+      const ids = Object.keys(questions.A1_trecho.criteria ?? {});
+      expect(ids).toHaveLength(65);
+      return ids;
+    };
+    const before = await sample();
+    expect(before).not.toContain('L176');
+    expect(await sample('[fala] Frase inventada.')).toEqual(before);
+    expect(await sample('Produção com falhas')).toEqual(before);
+    const after = await sample('[fala] acontece em julho.');
+    expect(after).toEqual(expect.arrayContaining(['L001', 'L175', 'L176', 'L177', 'L300']));
+    expect(await sample('Isso acontece em julho.')).toEqual(after);
+    const block = Array.from({ length: 8 }, (_, i) => `Trecho ${i}.`).join(' ');
+    rows[175] = 'Speaker 2: ' + block;
+    expect(await sample(block)).toEqual(expect.arrayContaining(['L175', 'L176', 'L183', 'L184']));
+  });
+
   it('respeita o teto do Choice e preserva o fim da conversa', async () => {
     answer();
     const result = await qualify({ ...input, transcription: 'Speaker 1: Vamos falar do plano.\n'.repeat(400) + input.transcription });

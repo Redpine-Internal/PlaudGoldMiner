@@ -164,7 +164,13 @@ O serviço reaproveita os lados somente se a versão da régua e a revisão da
 transcrição coincidirem. Havendo marcação sem classificação atual, ele tenta
 resolver os papéis na fonte selecionada. A análise do negócio considera no
 máximo 64 frases inteiras de até 600 caracteres. Um aviso indica o uso de
-amostra. O serviço confere cada citação contra o texto e rejeita ambiguidades.
+amostra. Se a citação da fonte selecionada aparece uma única vez no texto
+atual, até 13 dessas frases priorizam o trecho e sua vizinhança.
+O serviço preserva espaço para o restante da conversa, pedidos e termos da
+hipótese. A citação orienta somente a seleção, inclusive em registros sem
+marcação de fala. Ela não comprova o papel do falante, a dor ou a intenção.
+Alterar a citação da fonte selecionada invalida a avaliação em cache.
+O serviço confere cada evidência contra o texto e rejeita ambiguidades.
 G2 exige duas falas distintas e substantivas, uma do cliente. Um interlocutor
 sem lado definido pode participar da troca sem receber um papel presumido.
 O julgamento de dor própria continua restrito a falas do cliente.
