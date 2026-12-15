@@ -228,6 +228,41 @@ falantes mantém a restrição de tipo e revisita os registros elegíveis com
 `Locutor` ainda sem a versão 2 do leitor, inclusive os ignorados pelo leitor
 anterior. Essa etapa pode consumir chamadas de IA quando publicada.
 
+### Triagem de conversas antes do cadastro
+
+Com a FR-12 habilitada, abra **Novos Negócios** e selecione **Triagem de
+conversas**. O painel consulta até 25 conversas processadas por vez. A contagem
+inclui as que não geram indícios. É possível avançar mesmo após um lote vazio.
+A busca e os filtros da lista de negócios não afetam a triagem.
+
+- Por padrão aparecem conversas sem vínculo direto ou secundário. A opção
+  **Incluir conversas com negócio vinculado** acrescenta as que sustentam
+  pelo menos um negócio ativo. Vínculos apenas com negócios descartados
+  ficam de fora nos dois modos.
+- A fonte precisa ter transcrição não vazia e tipo elegível para mineração.
+  Conversas sem classificação e treinamentos ficam fora da consulta.
+- **Possível pedido** indica linguagem de solicitação de preço, escopo ou
+  proposta. **Menção a conferir** inclui ofertas e condições em discussão.
+  O painel mostra uma frase ou trecho contínuo de até 600 caracteres por
+  reunião. O link abre a conversa em nova aba.
+- A triagem usa regras locais. Além da frase, considera até três frases de
+  cada lado para reconhecer encenações, contratos em execução e decisões
+  comerciais. Um pedido tem precedência sobre uma menção. Uma retirada
+  reconhecida invalida sinais anteriores. A identificação de interlocutores,
+  mudança de assunto e ironia ainda podem causar erros.
+
+A rota autenticada `GET /api/opportunities/screening` exige a mesma variável
+de habilitação. Usa cursor por data e identificador, vinculado ao modo de
+consulta. Cada página reflete os vínculos existentes naquele momento.
+Reinicie a triagem após mudanças de classificação, data ou vínculo.
+
+A consulta dispensa chamadas de IA e não grava resultados. Não modifica
+C2, N1, categorias, atribuição de falantes, cache ou fila de mineração.
+Um alerta histórico pode já ter sido atendido. A ausência de alerta
+também não permite descartar uma conversa. Na [avaliação cega](./revisao-humana.md),
+meça separadamente a sustentação das frases encontradas, as perdas em
+conversas sem alerta e a existência de desfechos posteriores comprovados.
+
 ### Validação e ativação
 
 1. Em ambiente isolado, aplique `scripts/migrations/2026-12-15-qualification.sql`

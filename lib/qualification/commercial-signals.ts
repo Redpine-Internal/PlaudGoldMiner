@@ -16,7 +16,7 @@ const UNRELATED = /\b(?:outr[ao] (?:projeto|servico|assunto|contrato|necessidade
 
 // Uma limitação antes de "por isso" não nega o pedido que vem em seguida.
 // A frase integral continua sendo a única evidência citável.
-function actionClause(value: string) {
+export function actionClause(value: string) {
   return fold(value)
     .replace(/^nao,\s+(?=vamos\b)/, '')
     .replace(/^nao queremos [^,]+, mas (?=(?:precisamos|queremos|vamos)\b)/, '')

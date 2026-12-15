@@ -1,3 +1,4 @@
+import { screenTurns } from '@/lib/qualification/screening';
 import { commercialCue, rejectsAction, retractsAction } from '@/lib/qualification/commercial-signals';
 import { localizarTrechoLiteral } from '@/lib/ai/excerpt-provenance';
 import { MAX_INDETERMINATE_SHARE, speakerLabel } from '@/lib/conversations/speaker-sides-store';
@@ -232,8 +233,7 @@ export function composeQualification(input: QualificationInput, proposed: Answer
 // pode se referir a outro serviço da mesma conversa ou à continuidade de um projeto.
 export function screenConversation(transcription: string) {
   const { turns } = readTurns({ transcription, title: '', pain: '', sides: {} });
-  const last = turns.findLastIndex(t => retractsAction(t.text));
-  return findProposal(transcription, turns.slice(last + 1));
+  return screenTurns(transcription, turns);
 }
 
 function findProposal(transcription: string, turns: Turn[]) {

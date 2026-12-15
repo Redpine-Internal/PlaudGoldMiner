@@ -7,6 +7,7 @@ import type { MarketTerm } from '@/lib/business-themes/market';
 import { fetchJson } from "@/lib/http";
 import { Trash2 } from "lucide-react";
 import { useAppStore } from "@/stores/appStore";
+import { CommercialScreening } from "@/components/ds/commercial-screening";
 import { Button, SearchInput, OpportunityCard, EmptyState, Pagination, StartProjectButton, GenerateBusinessModal, ThemeBoard, useEnrichment, type GeneratePayload, type ThemeBoardTheme } from "@/components/ds";
 import { FilterRail } from "@/components/lg/FilterRail";
 import { usePersistedFilters } from "@/components/lg/usePersistedFilters";
@@ -464,6 +465,11 @@ const NovosNegociosPage = () => {
       {genOpen ? (
         <GenerateBusinessModal onClose={() => setGenOpen(false)} onGenerate={generate} busy={generating} />
       ) : null}
+
+      {/* Conservar o lote durante a troca de filtros da lista. */}
+      {(data ? data.qualificationEnabled === true : isLoading) && (
+        <CommercialScreening hidden={!data} />
+      )}
 
       <div className="pgm-opportunities-layout">
         {isMobile ? null : rail}

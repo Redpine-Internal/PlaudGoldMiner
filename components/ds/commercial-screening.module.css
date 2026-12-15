@@ -1,0 +1,83 @@
+.panel {
+  margin-bottom: 24px;
+  color: var(--textSecondary);
+  font: 400 14px/1.5 var(--fontFamily);
+  overflow-wrap: anywhere;
+}
+
+.panel[hidden] {
+  display: none;
+}
+
+.toggle,
+.controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.toggle {
+  width: 100%;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: var(--textPrimary);
+  font: 600 16px/1.4 var(--fontFamily);
+  text-align: left;
+  cursor: pointer;
+}
+
+.toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.controls {
+  flex-wrap: wrap;
+}
+
+.controls label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.panel p {
+  margin: 12px 0;
+}
+
+.results {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.results li {
+  border-top: 1px solid var(--border);
+  padding: 16px 0;
+}
+
+.results blockquote {
+  color: var(--textPrimary);
+  margin: 6px 0;
+  white-space: pre-wrap;
+}
+
+.results a {
+  color: var(--textPrimary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+@media (max-width: 768px) {
+  .panel[hidden] {
+  display: none;
+}
+
+.toggle,
+  .controls label,
+  .controls button {
+    min-height: 44px;
+  }
+}
