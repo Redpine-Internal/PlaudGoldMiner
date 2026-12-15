@@ -3,6 +3,7 @@ import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ZodError } from 'zod';
 import { analyze, prepare } from '@/lib/human-review';
+import { checkAppSources, prepareAppSample } from '@/lib/human-review/app-sample';
 import { compareTriage } from '@/lib/human-review/triage';
 import { renderReview } from '@/lib/human-review/form';
 
@@ -13,13 +14,20 @@ function read(path: string) {
 }
 
 function main([command, input, ...args]: string[]) {
-  if (command === 'prepare' && input && args.length >= 1 && args.length <= 4) {
+  const app = command === 'prepare-app';
+  const manifest = app && args.length ? read(args.shift()!) : null;
+  if ((command === 'prepare' || app) && input && args.length >= 1 && args.length <= 4) {
     const [output, size = '24', seed, cutoff] = args;
     const repo = realpathSync(fileURLToPath(new URL('../../', import.meta.url)));
     const parent = realpathSync(dirname(resolve(output)));
     if (!isAbsolute(output) || parent === repo || parent.startsWith(repo + sep))
       throw new Error('Use um caminho absoluto fora do repositório para a saída.');
-    const { blind, key } = prepare(read(input), Number(size), seed, cutoff);
+    const cases = read(input);
+    if (!app && Array.isArray(cases) && cases.some(c => c?.sourceRevision !== undefined))
+      throw new Error('Use prepare-app com o manifesto para uma entrada com revisão de fonte.');
+    const { blind, key } = app
+      ? prepareAppSample(cases, manifest, Number(size), seed, cutoff)
+      : prepare(cases, Number(size), seed, cutoff);
     mkdirSync(output, { mode: 0o700 });
     const options = { mode: 0o600, flag: 'wx' };
     writeFileSync(join(output, 'gabarito.json'), JSON.stringify(key, null, 2), options);
@@ -32,11 +40,21 @@ function main([command, input, ...args]: string[]) {
     console.log(JSON.stringify(compareTriage(read(input), read(extraction), reviews.map(read)), null, 2));
     return;
   }
-  if (command === 'analyze' && input && args.length) {
-    console.log(JSON.stringify(analyze(read(input), args.map(read)), null, 2));
+  if (command === 'analyze-app' && input && args.length >= 2) {
+    const [current, ...reviews] = args;
+    const key = read(input);
+    checkAppSources(key?.cases, read(current));
+    console.log(JSON.stringify(analyze(key, reviews.map(read)), null, 2));
     return;
   }
-  throw new Error('Uso: prepare entrada.json pasta [tamanho] [seed] [corte] | triage recortes.json extracao.json votos.json [...] | analyze gabarito.json revisor.json [...]');
+  if (command === 'analyze' && input && args.length) {
+    const key = read(input);
+    if (Array.isArray(key?.cases) && key.cases.some((c: { sourceRevision?: string }) => c?.sourceRevision))
+      throw new Error('Use analyze-app com o manifesto atualizado para este lote.');
+    console.log(JSON.stringify(analyze(key, args.map(read)), null, 2));
+    return;
+  }
+  throw new Error('Uso: prepare-app entrada.json manifesto.json pasta [tamanho] [seed] [corte] | analyze-app gabarito.json manifesto.json votos.json [...] | prepare entrada.json pasta [tamanho] [seed] [corte] | triage recortes.json extracao.json votos.json [...] | analyze gabarito.json revisor.json [...]');
 }
 
 try { main(process.argv.slice(2)); }

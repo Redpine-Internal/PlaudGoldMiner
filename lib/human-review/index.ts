@@ -31,7 +31,7 @@ const prediction = z.strictObject({
   ...commercialFields,
 });
 const candidate = z.object({
-  id: text, meetingId: text, client: text.nullable(), date: z.iso.date().nullable(),
+  id: text, meetingId: text, sourceRevision: text.optional(), client: text.nullable(), date: z.iso.date().nullable(),
   type: text, durationSeconds: z.number().nonnegative().nullable(), hybrid: z.boolean().nullable(),
   context: text, speaker: text.nullable(), pain: text, intent: text.nullish(), prediction,
 }).refine(c => c.intent || c.prediction.intent === null, 'Falta a hipótese de intenção.');
@@ -43,7 +43,7 @@ const keySchema = z.strictObject({
   version: z.literal(1), batch: text, seed: text, cutoff: z.iso.date().nullable(),
   requested: z.number().int().positive(), candidates: z.number().int(), eligibleMeetings: z.number().int(),
   cases: z.array(z.strictObject({
-    token: text, id: text, meetingId: text, strata, prediction,
+    token: text, id: text, meetingId: text, sourceRevision: text.optional(), strata, prediction,
     hasIntent: z.boolean(), hasSpeaker: z.boolean(),
   })).min(1),
 });
@@ -133,6 +133,7 @@ export function prepare(input: unknown, size = 24, seed = 'auditoria-1', cutoff?
     blind.cases.push({ token, context: c.context, speaker: c.speaker, pain: c.pain, intent: c.intent ?? null });
     return {
       token, id: c.id, meetingId: c.meetingId, strata, prediction: c.prediction,
+      ...(c.sourceRevision === undefined ? {} : { sourceRevision: c.sourceRevision }),
       hasIntent: !!c.intent, hasSpeaker: !!c.speaker,
     };
   });
@@ -155,20 +156,35 @@ function lower95(successes: number, total: number) {
   return (successes + z * z / 2 - z * Math.sqrt(successes * (1 - p) + z * z / 4)) / (total + z * z);
 }
 
+// O intervalo de Wilson é simétrico ao trocar sucessos e insucessos.
+function upper95(successes: number, total: number) {
+  const complement = lower95(total - successes, total);
+  return complement === null ? null : 1 - complement;
+}
+
+const PRECISION_FLOOR = 0.75;
+const DETECTION_FLOOR = 0.65;
+
 // Diagnóstico técnico descritivo. Mesmo o atendimento dos limites não autoriza ativação.
 function technicalStatus(reviewers: number, m: {
   tp: number; fp: number; confirmedPositives: number; unanimityRate: number | null;
   precision: number | null; positiveDetectionRate: number | null;
   precisionLower95: number | null; positiveDetectionRateLower95: number | null;
+  precisionUpper95: number | null; positiveDetectionRateUpper95: number | null;
 }) {
+  if (reviewers < 2 || m.unanimityRate === null) return 'inconclusive';
+  // Se até o teto fica abaixo do piso conservador, essa dimensão já falhou.
+  // Isso inclui a perda de positivos mesmo sem alertas para medir a precisão.
+  if ((m.positiveDetectionRateUpper95 !== null && m.positiveDetectionRateUpper95 < DETECTION_FLOOR) ||
+      (m.precisionUpper95 !== null && m.precisionUpper95 < PRECISION_FLOOR)) return 'below_threshold';
   const predictedPositives = m.tp + m.fp;
   // Quando nem um resultado perfeito alcançaria o limite, falta amostra.
-  if (reviewers < 2 || m.unanimityRate === null || m.precision === null || m.positiveDetectionRate === null ||
+  if (m.precision === null || m.positiveDetectionRate === null ||
       m.precisionLower95 === null || m.positiveDetectionRateLower95 === null ||
-      (lower95(predictedPositives, predictedPositives) ?? 0) < 0.75 ||
-      (lower95(m.confirmedPositives, m.confirmedPositives) ?? 0) < 0.65) return 'inconclusive';
+      (lower95(predictedPositives, predictedPositives) ?? 0) < PRECISION_FLOOR ||
+      (lower95(m.confirmedPositives, m.confirmedPositives) ?? 0) < DETECTION_FLOOR) return 'inconclusive';
   if (m.unanimityRate < 0.8 || m.precision < 0.9 || m.positiveDetectionRate < 0.8) return 'below_threshold';
-  return m.precisionLower95 >= 0.75 && m.positiveDetectionRateLower95 >= 0.65
+  return m.precisionLower95 >= PRECISION_FLOOR && m.positiveDetectionRateLower95 >= DETECTION_FLOOR
     ? 'meets_thresholds' : 'inconclusive';
 }
 
@@ -194,6 +210,10 @@ export function analyze(input: unknown, submissions: unknown[]) {
   const commercial = checkProtocol(key.cases.map(c => c.prediction));
   const tokens = new Set(key.cases.map(c => c.token));
   if (tokens.size !== key.cases.length) throw new Error('Identificador repetido no gabarito.');
+  if (new Set(key.cases.map(c => c.id)).size !== key.cases.length)
+    throw new Error('Caso repetido no gabarito.');
+  if (new Set(key.cases.map(c => c.meetingId)).size !== key.cases.length)
+    throw new Error('Reunião repetida no gabarito.');
   const reviewers = new Set<string>();
   if (!submissions.length) throw new Error('Forneça ao menos uma revisão.');
   const parsed = submissions.map(input => reviewSchema.parse(input));
@@ -263,7 +283,9 @@ export function analyze(input: unknown, submissions: unknown[]) {
       confirmedPositives, positiveWithoutPrediction,
       positiveDetectionRate: ratio(tp, confirmedPositives),
       positiveDetectionRateLower95: lower95(tp, confirmedPositives),
+      positiveDetectionRateUpper95: upper95(tp, confirmedPositives),
       precisionLower95: lower95(tp, tp + fp),
+      precisionUpper95: upper95(tp, tp + fp),
       evaluated, tp, tn, fp, fn, precision: ratio(tp, tp + fp), accuracy: ratio(tp + tn, evaluated),
     };
     return {

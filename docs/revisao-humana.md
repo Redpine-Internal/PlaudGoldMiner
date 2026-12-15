@@ -95,6 +95,43 @@ O resultado não equivale a uma referência humana ou a uma venda verificada.
 
 Para executar as regressões sintéticas, use `npm test -- lib/human-review`.
 
+## Piloto de qualificação no aplicativo
+
+Uma oportunidade pode ter várias gravações. Para testar o comportamento do
+aplicativo, escolha a origem pelo mesmo SQL usado no serviço. Um trecho de
+outra reunião só serve para diagnóstico. Não use a melhor evidência entre
+todas as gravações como se fosse a fonte que o produto selecionaria.
+
+1. Em sessão de leitura autorizada, execute `appSourcesSql()` de
+   `lib/human-review/app-sample.ts`. Guarde em `sources` as linhas com
+   `id` da oportunidade, `meetingId` e `sourceRevision`. A revisão é a do
+   serviço, calculada a partir da fonte, hipótese, falantes e versão da regra.
+2. Monte o manifesto com `sources`, `seenMeetings` e `seenOpportunities`.
+   Os dois últimos são listas de identificadores já usados em diagnóstico,
+   treinamento ou avaliação. Use pseudônimos estáveis e distintos para
+   reunião e oportunidade. Uma chave conjunta não detecta reaproveitamento
+   da oportunidade com outra reunião. Nunca envie o manifesto ao provedor.
+3. Em cada candidato do formato acima, use os três campos da linha da
+   fonte. Escolha apenas origens ainda não usadas. Congele os votos sem
+   revelar previsões. Regenere o manifesto ao conferir as previsões,
+   preservando o histórico anterior ao lote atual.
+
+```sh
+node --import tsx scripts/qa/human-review.mts prepare-app \
+  "$privado/casos.json" "$privado/fontes.json" "$privado/lote-02" 24 piloto-02
+node --import tsx scripts/qa/human-review.mts analyze-app \
+  "$privado/lote-02/gabarito.json" "$privado/fontes-atualizadas.json" \
+  "$privado/voto-1.json" "$privado/voto-2.json"
+```
+
+O comando local rejeita o lote se os identificadores ou a revisão divergirem
+do manifesto, ou se houver reuso declarado. O resultado de `prepare-app` pode
+ter menos reuniões que o tamanho solicitado. A coincidência dos identificadores
+não prova que os dados foram extraídos corretamente. O comando não lê o banco,
+não reconhece clientes repetidos sem identificador e não prova equivalência
+entre a análise de um recorte e a análise da transcrição integral. A versão da
+origem entra no identificador do lote e no gabarito, sem aparecer no formulário.
+
 ## Contraprova comercial por conversa
 
 O protocolo opcional de IA inclui `request` e `lead` em todas as previsões e
@@ -134,10 +171,14 @@ node --import tsx scripts/qa/human-review.mts triage \
 `technicalStatus` aplica a mesma comparação a pedidos, negociações e intenção
 quando disponíveis. `meets_thresholds` exige pelo menos dois revisores, 80%
 de unanimidade, precisão de 90%, recuperação de 80% e limites inferiores de
-Wilson a 95% de 75% e 65%, respectivamente. Sem suporte, incluindo menos de
-12 previsões positivas avaliáveis ou 8 positivos consensuais, o estado é
-`inconclusive`. Mesmo assim, confira os erros observados. `below_threshold`
-indica taxas abaixo da proposta com denominadores suficientes. Os intervalos
+Wilson a 95% de 75% e 65%, respectivamente.
+Os limites superiores `precisionUpper95` e `positiveDetectionRateUpper95`
+ajudam a distinguir falta de dados de uma falha já observável. Com dois
+ou mais revisores, se o limite superior ficar abaixo do piso conservador
+da respectiva dimensão, o estado é `below_threshold`, mesmo se não houve
+alerta para calcular precisão. Se essa condição não ocorrer, menos de 12
+previsões positivas avaliáveis ou 8 positivos consensuais tornam o resultado
+`inconclusive`. Com suporte, taxas abaixo das metas também reprovam o teste. Os intervalos
 não corrigem viés de seleção ou correlação entre agentes, clientes e reuniões.
 Os critérios são de diagnóstico e não habilitam a FR-12.
 

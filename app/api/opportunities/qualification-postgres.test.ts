@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { NextRequest } from 'next/server';
 import { readFileSync } from 'node:fs';
 import { createTestPostgres, postgresAvailable } from '@/lib/db/test-postgres';
+import { appSourcesSql } from '@/lib/human-review/app-sample';
 import { themeBoardQuery } from '@/lib/business-themes/board-query';
 
 const { classify, judge } = vi.hoisted(() => ({ classify: vi.fn(), judge: vi.fn() }));
@@ -58,6 +59,44 @@ describe.skipIf(!postgresAvailable)('FR-12 no PostgreSQL', () => {
     expect((await post('qualquer')).status).toBe(403);
     expect((await items()).data[0].qualification).toBeUndefined();
     expect(judge).not.toHaveBeenCalled();
+  });
+
+  it('mantém a mesma revisão no manifesto e na API com vínculos legados inválidos e empate de datas', async () => {
+    const third = '12345678-0000-4000-b000-000000000003';
+    await cluster.pool.query(`INSERT INTO meetings(id,title,transcription,meeting_date)
+      VALUES ($1,'Terceira','Terceiro relato','2026-02-01')`, [third]);
+    await cluster.pool.query(`INSERT INTO app_opportunity_sources(id,opportunity_id,conversation_id)
+      VALUES ('a','negocio',$1),('b','negocio','legado'),('c','negocio',null),('d','negocio',$2)`, [third, first]);
+    const compare = async (meetingId: string) => {
+      const { data } = await read();
+      expect(data.meetingId).toBe(meetingId);
+      expect((await cluster.pool.query(appSourcesSql())).rows)
+        .toEqual([{ id: 'negocio', meetingId, sourceRevision: data.revision }]);
+    };
+    await compare(first);
+    await cluster.pool.query("UPDATE meetings SET transcription='   ' WHERE id=$1", [first]);
+    await compare(other);
+    await cluster.pool.query('UPDATE app_opportunities SET conversation_id=null');
+    await compare(other);
+    await cluster.pool.query("UPDATE meetings SET metadata='{\"type\":\"treinamento\"}' WHERE id=$1", [other]);
+    await compare(third);
+    await cluster.pool.query("UPDATE app_opportunities SET status='descartada'");
+    expect((await cluster.pool.query(appSourcesSql())).rows).toEqual([]);
+  });
+
+  it('invalida o cache apenas quando muda a citação da fonte escolhida', async () => {
+    const { data } = await read();
+    await cluster.pool.query('UPDATE app_opportunity_sources SET excerpt=$1', [pain]);
+    expect((await post(data.revision)).status).toBe(200);
+    expect(judge.mock.calls[0][0].excerpt).toBeNull();
+    await cluster.pool.query(`INSERT INTO app_opportunity_sources(id,opportunity_id,conversation_id,excerpt)
+      VALUES ('direta','negocio',$1,$2)`, [first, pain]);
+    const fresh = (await read()).data;
+    expect(fresh.result).toBeNull();
+    expect(JSON.stringify(fresh)).not.toContain(pain);
+    expect((await post(data.revision)).status).toBe(409);
+    expect((await post(fresh.revision)).status).toBe(200);
+    expect(judge.mock.calls[1][0].excerpt).toBe(pain);
   });
 
   it('usa uma única fonte e persiste intervalos sem replicar falas, com cache', async () => {

@@ -20,6 +20,19 @@ function review(key: ReturnType<typeof prepare>['key'], reviewer = 'rev1') {
 }
 
 describe('amostra cega', () => {
+  it('vincula a revisão da fonte ao lote sem revelá-la ao avaliador', () => {
+    const base = example(1);
+    const without = prepare([base]);
+    const withRevision = prepare([{ ...base, sourceRevision: 'revision-1' }]);
+    const updated = prepare([{ ...base, sourceRevision: 'revision-2' }]);
+    expect(without.key.cases[0]).not.toHaveProperty('sourceRevision');
+    expect(withRevision.key.cases[0].sourceRevision).toBe('revision-1');
+    expect(withRevision.key.batch).not.toBe(updated.key.batch);
+    expect(withRevision.blind.cases).toEqual(without.blind.cases);
+    expect(renderReview(withRevision.blind)).not.toContain('revision-1');
+    expect(() => prepare([{ ...base, sourceRevision: ' ' }])).toThrow();
+  });
+
   it('normaliza o lado retornado pelo classificador de falantes', () => {
     const item = example(1);
     item.prediction.side = 'consultoria';
@@ -64,6 +77,12 @@ describe('amostra cega', () => {
 describe('análise das revisões', () => {
   const { key } = prepare([example(1), example(2), example(3)]);
   const first = review(key);
+  it.each(['id', 'meetingId'] as const)('rejeita %s repetido até com tokens distintos', field => {
+    const duplicate = structuredClone(key);
+    duplicate.cases[1][field] = duplicate.cases[0][field];
+    expect(() => analyze(duplicate, [first])).toThrow(/repetid/);
+  });
+
   it('rejeita lotes alheios, duplicatas, previsões automáticas e respostas parciais', () => {
     for (const invalid of [
       { ...first, batch: 'otro' }, { ...first, humanReview: false },
@@ -217,12 +236,39 @@ describe('protocolo comercial de IA', () => {
       positiveDetectionRate: 1 / 3, technicalStatus: 'inconclusive',
     });
     expect(overall.request!.precisionLower95).toBeCloseTo(0.206549, 5);
+    expect(overall.request!.precisionUpper95).toBe(1);
     expect(overall.request!.positiveDetectionRateLower95).toBeCloseTo(0.061492, 5);
+    expect(overall.request!.positiveDetectionRateUpper95).toBeCloseTo(0.79234, 5);
     expect(overall.side.precisionLower95).toBeCloseTo(0.438503, 5);
     expect(overall.lead).toMatchObject({
       fp: 2, precisionLower95: 0, confirmedPositives: 0, positiveDetectionRateLower95: null,
-      abstentions: 2, unanimityRate: 2 / 3, technicalStatus: 'inconclusive',
+      abstentions: 2, unanimityRate: 2 / 3, positiveDetectionRateUpper95: null, technicalStatus: 'below_threshold',
     });
+    expect(overall.lead!.precisionUpper95).toBeCloseTo(0.65762, 5);
+  });
+
+  it.each([[5, 0.434482], [9, 0.299145]])(
+    'reprova zero acertos em %i positivos mesmo sem precisão calculável', (size, upper) => {
+      const { key, ai, other } = sample(size);
+      for (const [i, row] of key.cases.entries()) row.prediction.intent = i < 3 ? null : false;
+      const { overall, breakdown } = analyze(key, [ai, other]);
+      expect(overall.intent).toMatchObject({
+        precision: null, precisionUpper95: null, tp: 0, fn: size - 3,
+        confirmedPositives: size, positiveDetectionRate: 0, technicalStatus: 'below_threshold',
+      });
+      expect(overall.intent.positiveDetectionRateUpper95).toBeCloseTo(upper, 5);
+      expect(breakdown.find(d => d.dimension === 'month')!.groups[0].intent).toEqual(overall.intent);
+      expect(analyze(key, [ai]).overall.intent.technicalStatus).toBe('inconclusive');
+    });
+
+  it.each([0, 1, 2])('mantém o diagnóstico inconclusivo com %i positivos e demais votos ausentes', size => {
+    const { key, ai, other } = sample(9);
+    for (const row of key.cases) row.prediction.intent = false;
+    const labels = other.labels.map((label, i) => ({ ...label, intent: i < size ? true : null }));
+    const { intent } = analyze(key, [ai, { ...other, labels }]).overall;
+    expect(intent).toMatchObject({ confirmedPositives: size, abstentions: 9 - size, technicalStatus: 'inconclusive' });
+    if (!size) expect(intent.positiveDetectionRateUpper95).toBeNull();
+    else expect(intent.positiveDetectionRateUpper95).toBeGreaterThan(0.65);
   });
 
   it('não trata ausência de resposta, poucos positivos ou uma só leitura como validação', () => {
@@ -239,7 +285,7 @@ describe('protocolo comercial de IA', () => {
     const { overall } = analyze(key, [ai, other]);
     expect(overall.lead).toMatchObject({ precision: 1, technicalStatus: 'inconclusive' });
     expect(overall.request).toMatchObject({
-      predicted: 0, precisionLower95: null, positiveDetectionRateLower95: 0, technicalStatus: 'inconclusive',
+      predicted: 0, precisionLower95: null, positiveDetectionRateLower95: 0, technicalStatus: 'below_threshold',
     });
   });
 
