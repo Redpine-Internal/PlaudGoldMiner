@@ -101,11 +101,24 @@ describe('análise das revisões', () => {
     })) }]);
     expect(result.overall.pain).toMatchObject({
       abstentions: 1, disagreements: ['R001'], evaluated: 1, precision: 1, pairAgreement: 0.5,
+      alerts: 3, unresolvedAlerts: ['R001', 'R002'], confirmedAlertShare: 1 / 3,
     });
-    expect(result.overall.side).toMatchObject({ evaluated: 0, precision: null, pairAgreement: 0 });
+    expect(result.overall.side).toMatchObject({ evaluated: 0, precision: null, pairAgreement: 0, alerts: 3, confirmedAlertShare: 0 });
+    expect(result.overall.intent).toMatchObject({ alerts: 0, unresolvedAlerts: [], confirmedAlertShare: null });
     expect(result.overall.intent).toMatchObject({ evaluated: 3, precision: null, accuracy: 1 });
     expect(result.preliminary).toBe(false);
     expect(JSON.stringify(result)).not.toMatch(/private-id|organization-|meeting-/);
+  });
+
+  it('conta alertas contestados sem incluir negativos ou casos sem previsão', () => {
+    const changed = structuredClone(key);
+    changed.cases[0].prediction.pain = false;
+    changed.cases[1].prediction.pain = null;
+    const second = review(key, 'rev2');
+    const result = analyze(changed, [first, { ...second, labels: second.labels.map(v => ({ ...v, pain: false })) }]);
+    expect(result.overall.pain).toMatchObject({
+      alerts: 1, unresolvedAlerts: ['R003'], confirmedAlertShare: 0, precision: null, fp: 0,
+    });
   });
 
   it('separa ausência de hipótese, previsão indeterminada e erro de atribuição', () => {

@@ -89,6 +89,7 @@ O resultado não equivale a uma referência humana ou a uma venda verificada.
 - `sampling` identifica o lote e as reuniões elegíveis. `overall` agrega resultados e `breakdown` separa cada dimensão, com cliente identificado apenas por código local ao relatório.
 - `predictionCoverage` é a proporção dos casos aplicáveis com previsão definida. `abstentions` conta votos sem decisão. `disagreements` lista casos com votos válidos divergentes. `pairAgreement` mede concordância entre pares de revisores com respostas válidas.
 - `evaluated` exige previsão definida e unanimidade de todos os revisores sem abstenções. Os positivos são cliente, dor confirmada ou intenção confirmada. `precision` é a fração dos positivos previstos que se confirma. `accuracy` conta todos os acertos entre os casos avaliados. Veja também a matriz `tp`, `tn`, `fp` e `fn`. Uma razão sem denominador aparece como `null`.
+- `alerts` conta todas as previsões positivas, inclusive as que os revisores não conseguiram confirmar nem refutar por unanimidade. `unresolvedAlerts` identifica essas pendências por código. `confirmedAlertShare` divide os verdadeiros positivos pelo total de alertas. Se houver um alerta confirmado, um com abstenção e um com divergência, a precisão entre os avaliáveis será 100%, mas apenas um de três alertas terá confirmação. Sem alerta, a fração é nula. Os casos pendentes não entram como erros. O estado técnico continua usando os casos avaliáveis para precisão.
 - `confirmedPositives` conta todos os positivos confirmados por unanimidade. `positiveWithoutPrediction` lista os códigos dos positivos para os quais o sistema não emitiu previsão. `positiveDetectionRate` divide os verdadeiros positivos pelo total confirmado, incluindo os casos sem previsão no denominador. Se três intenções forem confirmadas e o sistema acertar uma, negar outra e se abster na terceira, essa taxa será 1/3. A matriz registra apenas uma negativa incorreta.
 - `intentComparison.baseline` compara nota e recorrência com intenção indicada por unanimidade pelos revisores do lote. `matched` restringe os três métodos aos mesmos casos com nota, recorrência, categoria e intenção prevista. A AUC mede a fração de pares positivo/negativo ordenados corretamente, com meio ponto por empate. A qualificação usa sua decisão binária de intenção, sem inventar ordem entre categorias. `categories` traz a proporção observada de intenção unânime por categoria em todos os casos julgados com categoria disponível.
 - Compare sempre as contagens e as abstenções. Sem previsões reais ou pares com ambas as classes, a comparação correspondente fica indisponível. Resultados de poucos casos, de um único revisor ou só de hipóteses positivas servem para investigação. Não use esses números isoladamente para promover uma régua.
@@ -165,6 +166,40 @@ node --import tsx scripts/qa/human-review.mts triage \
 - `lexical` mede candidatos por expressão, sem atribuir papéis. `contextual`
   mede o extrator que produziu o arquivo. Essas medições não validam a cadeia
   completa do aplicativo nem a seleção de fontes.
+
+### Conferência das falas sinalizadas no acervo
+
+Para avaliar a etapa anterior ao cadastro, execute `screenConversation` uma
+vez por transcrição elegível integral. Registre o retorno `cue` como `kind`
+ou `null` quando não houver alerta. Use `span` para separar a citação exata
+da fala anterior e da posterior. Retire identificadores pessoais antes de
+distribuir trechos. Mantenha os casos sem alerta no inventário.
+
+O inventário privado contém `batch` e `cases`. Cada caso inclui `token`
+opaco, `meetingId` pseudonimizado, `revision` com o SHA-256 hexadecimal da
+transcrição, `kind` (`pedido`, `mencao` ou `null`) e dois booleanos. `linked`
+indica pelo menos um vínculo direto ou secundário com oportunidade não
+descartada. `primary` indica que o serviço escolheria essa reunião como
+fonte de pelo menos uma dessas oportunidades. Congele o lote antes de ler
+os votos. O comando confere chaves e duplicatas. A extração e a comparação
+da revisão com a origem são responsabilidade de quem prepara o inventário.
+
+Forneça aos agentes apenas os códigos e as falas com contexto, sem indicação
+do tipo do alerta, cadastro ou avaliação prévia. Use o formato de votos da
+triagem, cobrindo cada alerta uma vez. O voto julga se a citação sustenta
+o sinal da mesma demanda. Outra negociação na reunião não basta.
+
+```sh
+node --import tsx scripts/qa/human-review.mts audit-alerts \
+  "$privado/inventario.json" "$privado/voto-1.json" "$privado/voto-2.json"
+```
+
+`confirmed` e `rejected` exigem unanimidade. `unresolved` conserva
+divergências e abstenções. A fração confirmada inclui todos os alertas no
+denominador. Cada reunião conta uma vez, mesmo com vários vínculos.
+`unreviewed` conta as reuniões sem sinal. Sem verificar essas reuniões não
+é possível estimar a recuperação nem aprovar a automação. Reuniões distintas
+podem descrever um único processo de compra.
 
 ### Critérios técnicos propostos
 

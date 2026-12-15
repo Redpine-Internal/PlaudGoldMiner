@@ -246,6 +246,7 @@ export function analyze(input: unknown, submissions: unknown[]) {
     let tp = 0, tn = 0, fp = 0, fn = 0, comparablePairs = 0, agreeingPairs = 0;
     const disagreements: string[] = [];
     const positiveWithoutPrediction: string[] = [];
+    const unresolvedAlerts: string[] = [];
     for (const row of rows) {
       if ((task === 'intent' && !row.hasIntent) || (task === 'side' && !row.hasSpeaker)) continue;
       applicable++;
@@ -261,7 +262,11 @@ export function analyze(input: unknown, submissions: unknown[]) {
         }
       }
       if (new Set(votes).size > 1) disagreements.push(row.token);
-      if (votes.length !== reviews.length || new Set(votes).size !== 1) continue;
+      const positive = hypothesis === true || hypothesis === 'cliente';
+      if (votes.length !== reviews.length || new Set(votes).size !== 1) {
+        if (positive) unresolvedAlerts.push(row.token);
+        continue;
+      }
       unanimous++;
       const actual = votes[0] === true || votes[0] === 'cliente';
       // A falta de previsão impede a conferência do acerto, mas uma intenção
@@ -270,17 +275,20 @@ export function analyze(input: unknown, submissions: unknown[]) {
         if (actual) positiveWithoutPrediction.push(row.token);
         continue;
       }
-      const positive = hypothesis === true || hypothesis === 'cliente';
       if (positive) { if (actual) tp++; else fp++; }
       else { if (actual) fn++; else tn++; }
     }
     const evaluated = tp + tn + fp + fn;
     const confirmedPositives = tp + fn + positiveWithoutPrediction.length;
+    // Um alerta sem consenso exige conferência. Mantê-lo visível sem
+    // declará-lo falso positivo nem inflar a precisão dos casos avaliáveis.
+    const alerts = tp + fp + unresolvedAlerts.length;
     const result = {
       applicable, predicted, predictionCoverage: ratio(predicted, applicable),
       abstentions, unanimous, unanimityRate: ratio(unanimous, applicable), disagreements, comparablePairs, agreeingPairs,
       pairAgreement: ratio(agreeingPairs, comparablePairs),
       confirmedPositives, positiveWithoutPrediction,
+      alerts, unresolvedAlerts, confirmedAlertShare: ratio(tp, alerts),
       positiveDetectionRate: ratio(tp, confirmedPositives),
       positiveDetectionRateLower95: lower95(tp, confirmedPositives),
       positiveDetectionRateUpper95: upper95(tp, confirmedPositives),

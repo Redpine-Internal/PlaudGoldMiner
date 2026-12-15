@@ -63,3 +63,61 @@ export function compareTriage(input: unknown, output: unknown, reviews: unknown[
   return { preliminary: true, batch, cases: cases.length, reviewers: votes.length, rejected,
     lexical: score('lexical'), contextual: score('contextual') };
 }
+
+// Uma revisão só dos alertas permite medir o que chegou à fila e o que
+// ficaria fora do cadastro. Não revela quantas vendas ou demandas faltaram.
+const inventory = z.strictObject({
+  batch: token,
+  cases: z.array(z.strictObject({
+    token, meetingId: token, revision: z.string().regex(/^[0-9a-f]{64}$/),
+    linked: z.boolean(), primary: z.boolean(), kind: z.enum(['pedido', 'mencao']).nullable(),
+  })).min(1),
+});
+
+export function auditScreenedAlerts(input: unknown, reviews: unknown[]) {
+  const { batch, cases } = inventory.parse(input);
+  for (const field of ['token', 'meetingId', 'revision'] as const) {
+    if (new Set(cases.map(row => row[field])).size !== cases.length)
+      throw new Error('Reunião, código ou transcrição repetida.');
+  }
+  if (cases.some(row => row.primary && !row.linked)) throw new Error('Fonte principal sem vínculo.');
+  const alerts = cases.filter(row => row.kind !== null);
+  if (reviews.length < 2) throw new Error('Forneça pelo menos duas leituras independentes.');
+  const reviewers = new Set<string>();
+  const votes = reviews.map(raw => {
+    const b = ballot.parse(raw);
+    const name = b.reviewer.toLowerCase();
+    if (reviewers.has(name) || b.batch !== batch) throw new Error('Revisor repetido ou lote incompatível.');
+    reviewers.add(name);
+    const labels = new Map(b.labels.map(l => [l.token, l]));
+    if (labels.size !== alerts.length || labels.size !== b.labels.length || alerts.some(row => !labels.has(row.token)))
+      throw new Error('Cada alerta exige exatamente um voto por revisor.');
+    if (b.labels.some(l => l.request && l.lead !== true)) throw new Error('Pedido exige negociação no mesmo caso.');
+    return labels;
+  });
+
+  function summarize(rows: typeof alerts) {
+    function measure(field: 'request' | 'lead') {
+      const agreed = (value: boolean) => rows.filter(row =>
+        votes.every(v => v.get(row.token)![field] === value)).length;
+      const confirmed = agreed(true);
+      const rejected = agreed(false);
+      return {
+        confirmed, rejected, unresolved: rows.length - confirmed - rejected,
+        confirmedAlertShare: rows.length ? confirmed / rows.length : null,
+      };
+    }
+    return { alerts: rows.length, request: measure('request'), lead: measure('lead') };
+  }
+
+  return {
+    preliminary: true, batch, reviewers: reviewers.size, meetings: cases.length,
+    unreviewed: cases.length - alerts.length,
+    overall: summarize(alerts),
+    requests: summarize(alerts.filter(row => row.kind === 'pedido')),
+    mentions: summarize(alerts.filter(row => row.kind === 'mencao')),
+    unlinked: summarize(alerts.filter(row => !row.linked)),
+    secondaryOnly: summarize(alerts.filter(row => row.linked && !row.primary)),
+    primary: summarize(alerts.filter(row => row.primary)),
+  };
+}
