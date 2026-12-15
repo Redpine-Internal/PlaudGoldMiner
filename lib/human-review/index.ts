@@ -3,6 +3,22 @@ import { z } from 'zod';
 
 const text = z.string().trim().min(1);
 const side = z.enum(['cliente', 'consultora']);
+const commercialFields = { request: z.boolean().nullish(), lead: z.boolean().nullish() };
+
+// Um campo ausente identifica o protocolo antigo. No novo, abstenção é null.
+function commercialProtocol(row: object) {
+  if (!('request' in row) && !('lead' in row)) return false;
+  if (!('request' in row) || !('lead' in row) || row.request === undefined || row.lead === undefined)
+    throw new Error('O protocolo comercial exige request e lead em cada caso.');
+  return true;
+}
+
+function checkProtocol(rows: object[], expected = commercialProtocol(rows[0])) {
+  if (rows.some(row => commercialProtocol(row) !== expected))
+    throw new Error('Não misture protocolos comerciais no mesmo lote.');
+  return expected;
+}
+
 const prediction = z.strictObject({
   side: z.union([side, z.literal('indeterminado'), z.literal('consultoria')])
     .transform(value => value === 'consultoria' ? 'consultora' as const : value).nullable(),
@@ -12,6 +28,7 @@ const prediction = z.strictObject({
   recurrence: z.number().int().nonnegative().nullish(),
   category: text.nullish(),
   dialogue: z.boolean().nullish(),
+  ...commercialFields,
 });
 const candidate = z.object({
   id: text, meetingId: text, client: text.nullable(), date: z.iso.date().nullable(),
@@ -41,7 +58,7 @@ const reviewSchema = z.union([
   submission.extend({ humanReview: z.literal(true) }),
   submission.extend({
     reviewKind: z.literal('ai'),
-    labels: z.array(labelSchema.extend({ dialogue: z.boolean().nullable() })),
+    labels: z.array(labelSchema.extend({ dialogue: z.boolean().nullable(), ...commercialFields })),
   }),
 ]);
 export type BlindPacket = {
@@ -68,6 +85,7 @@ function classify(c: Candidate) {
 /** Greedy marginal balancing. A prediction is never used to select a case. */
 export function prepare(input: unknown, size = 24, seed = 'auditoria-1', cutoff?: string) {
   const candidates = z.array(candidate).min(1).parse(input);
+  checkProtocol(candidates.map(c => c.prediction));
   z.number().int().positive().parse(size);
   text.parse(seed);
   if (cutoff !== undefined) z.iso.date().parse(cutoff);
@@ -125,8 +143,34 @@ export function prepare(input: unknown, size = 24, seed = 'auditoria-1', cutoff?
   return { key, blind };
 }
 
-type Task = 'side' | 'pain' | 'intent' | 'dialogue';
+type Task = 'side' | 'pain' | 'intent' | 'dialogue' | 'request' | 'lead';
 const ratio = (n: number, d: number) => d ? n / d : null;
+
+// Limite inferior do intervalo bilateral de Wilson de 95% sem correção de continuidade.
+function lower95(successes: number, total: number) {
+  if (!total) return null;
+  if (!successes) return 0;
+  const z = 1.959963984540054;
+  const p = successes / total;
+  return (successes + z * z / 2 - z * Math.sqrt(successes * (1 - p) + z * z / 4)) / (total + z * z);
+}
+
+// Diagnóstico técnico descritivo. Mesmo o atendimento dos limites não autoriza ativação.
+function technicalStatus(reviewers: number, m: {
+  tp: number; fp: number; confirmedPositives: number; unanimityRate: number | null;
+  precision: number | null; positiveDetectionRate: number | null;
+  precisionLower95: number | null; positiveDetectionRateLower95: number | null;
+}) {
+  const predictedPositives = m.tp + m.fp;
+  // Quando nem um resultado perfeito alcançaria o limite, falta amostra.
+  if (reviewers < 2 || m.unanimityRate === null || m.precision === null || m.positiveDetectionRate === null ||
+      m.precisionLower95 === null || m.positiveDetectionRateLower95 === null ||
+      (lower95(predictedPositives, predictedPositives) ?? 0) < 0.75 ||
+      (lower95(m.confirmedPositives, m.confirmedPositives) ?? 0) < 0.65) return 'inconclusive';
+  if (m.unanimityRate < 0.8 || m.precision < 0.9 || m.positiveDetectionRate < 0.8) return 'below_threshold';
+  return m.precisionLower95 >= 0.75 && m.positiveDetectionRateLower95 >= 0.65
+    ? 'meets_thresholds' : 'inconclusive';
+}
 
 // Fraction of positive/negative pairs ranked correctly. Ties get half credit.
 function ranking(rows: { actual: boolean; prediction: KeyCase['prediction'] }[],
@@ -147,6 +191,7 @@ function ranking(rows: { actual: boolean; prediction: KeyCase['prediction'] }[],
 
 export function analyze(input: unknown, submissions: unknown[]) {
   const key = keySchema.parse(input);
+  const commercial = checkProtocol(key.cases.map(c => c.prediction));
   const tokens = new Set(key.cases.map(c => c.token));
   if (tokens.size !== key.cases.length) throw new Error('Identificador repetido no gabarito.');
   const reviewers = new Set<string>();
@@ -160,8 +205,11 @@ export function analyze(input: unknown, submissions: unknown[]) {
     if (review.batch !== key.batch) throw new Error('Revisão de outro lote.');
     if (reviewers.has(reviewer)) throw new Error('Revisor repetido.');
     reviewers.add(reviewer);
+    checkProtocol(review.labels, commercial);
     const labels = new Map(review.labels.map(label => [label.token, {
       ...label, dialogue: 'dialogue' in label ? label.dialogue : null,
+      request: 'request' in label ? label.request ?? null : null,
+      lead: 'lead' in label ? label.lead ?? null : null,
     }] as const));
     if (labels.size !== tokens.size || labels.size !== review.labels.length)
       throw new Error('Rótulos incompletos ou duplicados.');
@@ -208,17 +256,27 @@ export function analyze(input: unknown, submissions: unknown[]) {
     }
     const evaluated = tp + tn + fp + fn;
     const confirmedPositives = tp + fn + positiveWithoutPrediction.length;
-    return {
+    const result = {
       applicable, predicted, predictionCoverage: ratio(predicted, applicable),
-      abstentions, unanimous, disagreements, comparablePairs, agreeingPairs,
+      abstentions, unanimous, unanimityRate: ratio(unanimous, applicable), disagreements, comparablePairs, agreeingPairs,
       pairAgreement: ratio(agreeingPairs, comparablePairs),
       confirmedPositives, positiveWithoutPrediction,
       positiveDetectionRate: ratio(tp, confirmedPositives),
+      positiveDetectionRateLower95: lower95(tp, confirmedPositives),
+      precisionLower95: lower95(tp, tp + fp),
       evaluated, tp, tn, fp, fn, precision: ratio(tp, tp + fp), accuracy: ratio(tp + tn, evaluated),
+    };
+    return {
+      ...result,
+      ...(task === 'intent' || task === 'request' || task === 'lead'
+        ? { technicalStatus: technicalStatus(reviews.length, result) } : {}),
     };
   }
   const metrics = (rows: KeyCase[]) => ({
-    n: rows.length, ...(ai ? { dialogue: measure(rows, 'dialogue') } : {}), side: measure(rows, 'side'), pain: measure(rows, 'pain'), intent: measure(rows, 'intent'),
+    n: rows.length,
+    ...(ai ? { dialogue: measure(rows, 'dialogue') } : {}),
+    ...(commercial ? { request: measure(rows, 'request'), lead: measure(rows, 'lead') } : {}),
+    side: measure(rows, 'side'), pain: measure(rows, 'pain'), intent: measure(rows, 'intent'),
   });
   const breakdown = dimensions.map(dimension => {
     const groups = new Map<string | null, KeyCase[]>();

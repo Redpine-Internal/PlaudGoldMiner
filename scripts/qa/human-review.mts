@@ -3,6 +3,7 @@ import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ZodError } from 'zod';
 import { analyze, prepare } from '@/lib/human-review';
+import { compareTriage } from '@/lib/human-review/triage';
 import { renderReview } from '@/lib/human-review/form';
 
 function read(path: string) {
@@ -26,11 +27,16 @@ function main([command, input, ...args]: string[]) {
     console.log(JSON.stringify({ batch: key.batch, selected: key.cases.length, eligibleMeetings: key.eligibleMeetings }));
     return;
   }
+  if (command === 'triage' && input && args.length >= 2) {
+    const [extraction, ...reviews] = args;
+    console.log(JSON.stringify(compareTriage(read(input), read(extraction), reviews.map(read)), null, 2));
+    return;
+  }
   if (command === 'analyze' && input && args.length) {
     console.log(JSON.stringify(analyze(read(input), args.map(read)), null, 2));
     return;
   }
-  throw new Error('Uso: prepare entrada.json pasta [tamanho] [seed] [corte] | analyze gabarito.json revisor.json [...]');
+  throw new Error('Uso: prepare entrada.json pasta [tamanho] [seed] [corte] | triage recortes.json extracao.json votos.json [...] | analyze gabarito.json revisor.json [...]');
 }
 
 try { main(process.argv.slice(2)); }

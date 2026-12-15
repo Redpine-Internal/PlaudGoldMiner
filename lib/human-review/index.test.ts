@@ -169,3 +169,95 @@ describe('análise das revisões', () => {
     expect(analyze(key, [r]).intentComparison.matched.score.auc).toBeNull();
   });
 });
+
+describe('protocolo comercial de IA', () => {
+  function sample(size: number) {
+    const items = Array.from({ length: size }, (_, i) => ({
+      ...example(i), prediction: { ...example(i).prediction, intent: true, request: true, lead: true },
+    }));
+    const { key } = prepare(items, size);
+    const ai = {
+      version: 1, reviewKind: 'ai', reviewer: 'ai1', batch: key.batch,
+      labels: review(key).labels.map(v => ({ ...v, dialogue: true, intent: true, request: true, lead: true })),
+    };
+    return { items, key, ai, other: { ...ai, reviewer: 'ai2' } };
+  }
+
+  it('diferencia o protocolo antigo de abstenções e rejeita lotes mistos antes e depois da seleção', () => {
+    const { items, key, ai, other } = sample(2);
+    const legacy = prepare([example(0), example(1)]).key;
+    const oldAI = {
+      ...ai, batch: legacy.batch,
+      labels: review(legacy).labels.map(v => ({ ...v, dialogue: true })),
+    };
+    const report = analyze(legacy, [oldAI]);
+    expect(report.overall).not.toHaveProperty('request');
+    expect(report.breakdown[0].groups[0]).not.toHaveProperty('lead');
+    expect(() => prepare([items[0], example(1)], 1)).toThrow(/protocolos/);
+    expect(() => prepare([{ ...items[0], prediction: { ...example(0).prediction, lead: true } }])).toThrow(/request/);
+    expect(() => analyze({ ...key, cases: [key.cases[0], legacy.cases[1]] }, [ai])).toThrow(/protocolos/);
+    expect(() => analyze(key, [ai, { ...oldAI, reviewer: 'old', batch: key.batch }])).toThrow(/protocolos/);
+    expect(() => analyze(legacy, [{ ...ai, batch: legacy.batch }])).toThrow(/protocolos/);
+    expect(() => analyze(key, [ai, { ...other, labels: [other.labels[0], oldAI.labels[1]] }])).toThrow(/protocolos/);
+    expect(() => analyze(key, [{ ...ai, labels: ai.labels.map(v => ({ ...v, lead: undefined })) }])).toThrow(/lead/);
+    expect(() => analyze(key, [review(key)])).toThrow(/protocolos/);
+  });
+
+  it('mede pedidos e pistas independentemente da hipótese de intenção e conta as omissões no intervalo', () => {
+    const { key, ai, other } = sample(3);
+    key.cases[0].hasIntent = false;
+    key.cases[0].prediction.intent = null;
+    key.cases[1].prediction.request = null;
+    key.cases[2].prediction.request = false;
+    const labels = ai.labels.map((v, i) => ({ ...v, intent: i === 0 ? null : true, lead: i === 2 ? null : false }));
+    const { overall } = analyze(key, [{ ...ai, labels }, { ...other, labels }]);
+    expect(overall.intent.applicable).toBe(2);
+    expect(overall.request).toMatchObject({
+      applicable: 3, precision: 1, confirmedPositives: 3, tp: 1, fn: 1, positiveWithoutPrediction: ['R002'],
+      positiveDetectionRate: 1 / 3, technicalStatus: 'inconclusive',
+    });
+    expect(overall.request!.precisionLower95).toBeCloseTo(0.206549, 5);
+    expect(overall.request!.positiveDetectionRateLower95).toBeCloseTo(0.061492, 5);
+    expect(overall.side.precisionLower95).toBeCloseTo(0.438503, 5);
+    expect(overall.lead).toMatchObject({
+      fp: 2, precisionLower95: 0, confirmedPositives: 0, positiveDetectionRateLower95: null,
+      abstentions: 2, unanimityRate: 2 / 3, technicalStatus: 'inconclusive',
+    });
+  });
+
+  it('não trata ausência de resposta, poucos positivos ou uma só leitura como validação', () => {
+    const { key, ai, other } = sample(12);
+    expect(analyze(key, [ai]).overall.request!.technicalStatus).toBe('inconclusive');
+    const complete = analyze(key, [ai, other]);
+    expect(complete.preliminary).toBe(true);
+    expect(complete.overall.request!.technicalStatus).toBe('meets_thresholds');
+    expect(complete.overall.intent.technicalStatus).toBe('meets_thresholds');
+    expect(complete.breakdown.find(d => d.dimension === 'client')!.groups[0].lead!.technicalStatus)
+      .toBe('inconclusive');
+    key.cases[0].prediction.lead = null;
+    for (const row of key.cases) row.prediction.request = null;
+    const { overall } = analyze(key, [ai, other]);
+    expect(overall.lead).toMatchObject({ precision: 1, technicalStatus: 'inconclusive' });
+    expect(overall.request).toMatchObject({
+      predicted: 0, precisionLower95: null, positiveDetectionRateLower95: 0, technicalStatus: 'inconclusive',
+    });
+  });
+
+  it('exige precisão, alcance, unanimidade e suporte dos dois limites inferiores', () => {
+    const { key, ai, other } = sample(20);
+    const labels = ai.labels.map((v, i) => ({ ...v, request: i >= 3, lead: i >= 2 }));
+    const second = labels.map((v, i) => ({ ...v, intent: i >= 5 }));
+    const { overall } = analyze(key, [{ ...ai, labels }, { ...other, labels: second }]);
+    expect(overall.intent).toMatchObject({ unanimityRate: 0.75, technicalStatus: 'below_threshold' });
+    expect(overall.request).toMatchObject({ precision: 0.85, technicalStatus: 'below_threshold' });
+    expect(overall.lead).toMatchObject({ precision: 0.9, technicalStatus: 'inconclusive' });
+    for (const row of key.cases.slice(0, 5)) row.prediction.request = false;
+    expect(analyze(key, [ai, other]).overall.request).toMatchObject({
+      precision: 1, positiveDetectionRate: 0.75, technicalStatus: 'below_threshold',
+    });
+    key.cases[0].prediction.request = true;
+    expect(analyze(key, [ai, other]).overall.request).toMatchObject({
+      precision: 1, positiveDetectionRate: 0.8, technicalStatus: 'inconclusive',
+    });
+  });
+});
