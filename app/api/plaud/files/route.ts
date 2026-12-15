@@ -41,13 +41,13 @@ export async function GET(request: Request) {
     return NextResponse.json({ data: conversations, page: p, page_size });
   } catch (error) {
     if (error instanceof PlaudAuthError) {
-      console.error('Plaud auth error listing files:', error);
+      console.error('Plaud auth error listing files');
       return NextResponse.json(
         { error: PLAUD_AUTH_CLIENT_MESSAGE, code: 'plaud_auth' },
         { status: 401 }
       );
     }
-    console.error('Error listing Plaud files:', error);
+    console.error('Error listing Plaud files');
     return NextResponse.json({ error: 'Falha ao consultar o Plaud.' }, { status: 502 });
   }
 }

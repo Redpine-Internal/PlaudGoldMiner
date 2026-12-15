@@ -1,6 +1,6 @@
 import { generateObject } from 'ai';
 import {
-  anthropic,
+  azure,
   DEFAULT_MODEL,
   RETRY_CONFIG,
   getRetryDelay,
@@ -151,7 +151,14 @@ async function groupOneBatch(items: ThemeCandidate[]): Promise<GroupThemesRespon
   const res = await runGrouping(inputs);
   if (!res.success) return res;
 
-  return { success: true, data: resolveThemes(res.data, refToId, items) };
+  const data = resolveThemes(res.data, refToId);
+  if (!data || refToId.size !== items.length) {
+    return { success: false, error: {
+      code: 'VALIDATION_ERROR',
+      message: 'O agrupamento não identificou cada negócio exatamente uma vez. Os vínculos anteriores foram mantidos.',
+    } };
+  }
+  return { success: true, data };
 }
 
 /**
@@ -194,7 +201,7 @@ async function consolidateThemes(themes: GroupedTheme[]): Promise<GroupedTheme[]
     for (const raw of group.opportunityRefs) {
       const ref = raw.trim().toUpperCase().replace(/[[\]]/g, '');
       const theme = byRef.get(ref);
-      if (!theme || claimed.has(ref)) continue;
+      if (!theme || claimed.has(ref)) return themes;
       claimed.add(ref);
       // Sem rationale próprio, herda o do primeiro tema fundido.
       if (!rationale) rationale = theme.rationale;
@@ -209,67 +216,28 @@ async function consolidateThemes(themes: GroupedTheme[]): Promise<GroupedTheme[]
     out.push({ name, rationale, opportunityIds });
   }
 
-  // Tema que a consolidação esqueceu continua valendo por si — mesma garantia
-  // de `resolveThemes`: nenhum negócio pode sumir da tela.
-  for (const [ref, theme] of byRef) {
-    if (claimed.has(ref)) continue;
-    out.push(theme);
-  }
-
+  if (claimed.size !== byRef.size) return themes;
   return out.sort((a, b) => b.opportunityIds.length - a.opportunityIds.length);
 }
 
-/**
- * Converte os refs do modelo em ids reais e garante a invariante que a tela
- * depende: cada negócio em exatamente um tema.
- *
- * O modelo erra de três jeitos, todos observados em modelos desta classe:
- * inventa um ref que não existe, repete o mesmo negócio em dois temas, e
- * esquece negócios no fim da lista. Os três são corrigidos aqui — se ficassem
- * para a tela, um negócio sumiria da visão "Por tema" sem deixar rastro.
- */
-function resolveThemes(
-  result: BusinessThemeResult,
-  refToId: Map<string, string>,
-  items: ThemeCandidate[]
-): GroupedTheme[] {
+/** Recusa a resposta inteira antes de substituir qualquer vínculo existente. */
+function resolveThemes(result: BusinessThemeResult, refToId: Map<string, string>): GroupedTheme[] | null {
   const claimed = new Set<string>();
   const themes: GroupedTheme[] = [];
-
   for (const theme of result.themes) {
     const name = theme.name.trim();
-    if (!name) continue;
-
+    if (!name || !theme.opportunityRefs.length) return null;
     const opportunityIds: string[] = [];
     for (const raw of theme.opportunityRefs) {
-      // O modelo alterna entre "N1" e "[N1]" — normaliza antes de resolver.
-      const ref = raw.trim().toUpperCase().replace(/[[\]]/g, '');
+      const ref = raw.trim().toUpperCase().replace(/^\[(N\d+)\]$/, '$1');
       const id = refToId.get(ref);
-      // Ref inventado, ou negócio que um tema anterior já levou: o primeiro
-      // tema fica com ele, que é a ordem em que o modelo os apresentou.
-      if (!id || claimed.has(id)) continue;
+      if (!id || claimed.has(id)) return null;
       claimed.add(id);
       opportunityIds.push(id);
     }
-
-    if (!opportunityIds.length) continue;
     themes.push({ name, rationale: theme.rationale.trim(), opportunityIds });
   }
-
-  // Esquecidos viram cada um seu próprio tema, com o próprio título por nome.
-  // Melhor um tema de um card do que um card que desapareceu da tela.
-  const orphans = items.filter((o) => !claimed.has(o.id));
-  if (orphans.length) {
-    console.log(`[AI] Agrupamento: ${orphans.length} negócio(s) sem tema, virando tema próprio.`);
-    for (const o of orphans) {
-      themes.push({
-        name: o.subtype?.trim() || o.title,
-        rationale: '',
-        opportunityIds: [o.id],
-      });
-    }
-  }
-
+  if (claimed.size !== refToId.size) return null;
   // Tema com mais negócios primeiro: é o que a tela mostra no topo, e é a
   // recorrência que justifica perseguir.
   return themes.sort((a, b) => b.opportunityIds.length - a.opportunityIds.length);
@@ -293,7 +261,7 @@ async function runGrouping(
   while (true) {
     try {
       const { object, finishReason } = await generateObject({
-        model: anthropic(DEFAULT_MODEL),
+        model: azure(DEFAULT_MODEL),
         schema: businessThemeSchema,
         system: BUSINESS_THEME_SYSTEM_PROMPT,
         prompt: createBusinessThemePrompt(inputs),
@@ -314,7 +282,7 @@ async function runGrouping(
       return { success: true, data: object };
     } catch (error) {
       lastError = error;
-      console.error(`[AI] Agrupamento: tentativa ${attempt + 1}/${maxRetries + 1} falhou:`, error);
+      console.error(`[AI] Agrupamento: tentativa ${attempt + 1}/${maxRetries + 1} falhou:`);
 
       if (error instanceof Error && (error.message.includes('401') || error.message.includes('403'))) {
         return {

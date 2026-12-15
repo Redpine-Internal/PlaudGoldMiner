@@ -88,6 +88,17 @@ describe('enrichment autosave', () => {
     expect(close).toHaveBeenCalledOnce();
   });
 
+  it('descartar após conflito impede reenvio ao desmontar o modal', async () => {
+    const save = vi.fn().mockRejectedValue(new Error('Conflito'));
+    const queue = createEnrichmentAutosave(save, vi.fn());
+    queue.schedule({ notes: 'Revisão antiga' });
+    await expect(queue.flush()).rejects.toThrow('Conflito');
+    await queue.discard();
+    await queue.flush();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
   it('salva a fila antiga na ideia original ao abrir outra ideia', async () => {
     const saved = new Map<string, EnrichmentPatch>();
     const first = createEnrichmentAutosave(async (patch) => { saved.set('ideia-a', patch); }, vi.fn());

@@ -6,15 +6,12 @@
 //   GET /open/third-party/files/?page=&page_size=   (page_size >= 10)
 //   GET /open/third-party/files/{id}
 
-import { getAccessToken, PlaudAuthError } from './tokens';
+import { setTimeout as delay } from 'node:timers/promises';
+import { getAccessToken, PlaudAuthError } from '@/lib/plaud/tokens';
 
 const API_BASE = process.env.PLAUD_API_BASE || 'https://platform.plaud.ai/developer/api';
 const DEFAULT_RATE_LIMIT_WAIT_MS = 60_000;
 const MAX_RATE_LIMIT_RETRIES = 3;
-
-function wait(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 function rateLimitWaitMs(response: Response): number {
   const retryAfter = Number(response.headers.get('retry-after'));
@@ -32,6 +29,7 @@ export interface PlaudFile {
   serial_number?: string;
   start_at: string;
   duration: number;
+  updated_at?: string;
 }
 
 export interface PlaudFilesPage {
@@ -49,22 +47,23 @@ export class PlaudApiError extends Error {
 }
 
 async function plaudFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const signal = init?.signal ?? AbortSignal.timeout(85_000);
   const token = await getAccessToken();
   for (let attempt = 0; attempt <= MAX_RATE_LIMIT_RETRIES; attempt += 1) {
     const res = await fetch(`${API_BASE}${path}`, {
       ...init,
+      signal,
       headers: { Authorization: `Bearer ${token}`, ...(init?.headers || {}) },
     });
     if (res.status === 401) {
       throw new PlaudAuthError('Plaud recusou o token (401). Reautentique o MCP do Plaud.');
     }
     if (res.status === 429 && attempt < MAX_RATE_LIMIT_RETRIES) {
-      await wait(rateLimitWaitMs(res));
+      await delay(rateLimitWaitMs(res), undefined, { signal });
       continue;
     }
     if (!res.ok) {
-      const body = await res.text().catch(() => '');
-      throw new PlaudApiError(res.status, `Plaud API ${path} respondeu ${res.status}. ${body.slice(0, 200)}`);
+      throw new PlaudApiError(res.status, `O Plaud respondeu HTTP ${res.status}.`);
     }
     return (await res.json()) as T;
   }
@@ -96,25 +95,27 @@ export interface PlaudFileDetail extends PlaudFile {
 }
 
 /** Fetch full detail for a single recording (transcript/summary segments live here). */
-export async function getFile(id: string): Promise<PlaudFileDetail> {
-  return plaudFetch<PlaudFileDetail>(`/open/third-party/files/${encodeURIComponent(id)}`);
+export async function getFile(id: string, signal?: AbortSignal): Promise<PlaudFileDetail> {
+  return plaudFetch<PlaudFileDetail>(`/open/third-party/files/${encodeURIComponent(id)}`, { signal });
 }
 
-/**
- * Resolve a segment's text: inline `data_content` when present, otherwise fetch
- * from its `data_link` (S3). Returns '' on any failure — callers treat empty as
- * "not processed yet". The link is a plain-text or JSON payload.
- */
-export async function resolveSegmentText(seg: PlaudSegment): Promise<string> {
-  if (seg.data_content && seg.data_content.trim()) return seg.data_content;
-  if (!seg.data_link) return '';
+export type ArtifactStatus = 'available' | 'absent' | 'unavailable';
+export type ArtifactState = Record<'transcript' | 'summary' | 'topics', ArtifactStatus>;
+
+/** Um 503 não é evidência de que o resumo não existe. */
+async function readSegment(seg: PlaudSegment | undefined, signal: AbortSignal) {
+  if (seg?.data_content?.trim()) return { status: 'available', text: seg.data_content } as const;
+  if (!seg?.data_link) return { status: 'absent', text: '' } as const;
   try {
-    const res = await fetch(seg.data_link);
-    if (!res.ok) return '';
-    return await res.text();
+    const res = await fetch(seg.data_link, { signal });
+    if (res.ok) {
+      const text = await res.text();
+      return { status: text.trim() ? 'available' : 'absent', text } as const;
+    }
   } catch {
-    return '';
+    // A próxima reconciliação pode recuperar só os artefatos que faltaram.
   }
+  return { status: 'unavailable', text: '' } as const;
 }
 
 // Real Plaud segment data_types (observed live):
@@ -195,35 +196,41 @@ function parseTopics(raw: string): string[] {
  * recording's real segments. Empty strings/arrays mean Plaud hasn't produced
  * that artifact yet (audio-only recording), which the UI surfaces honestly.
  */
-export async function getFileContent(id: string): Promise<{
+export async function getFileContent(id: string, retry?: ArtifactState): Promise<{
   file: PlaudFileDetail;
   transcript: string;
   summary: string;
   topics: string[];
+  artifacts: ArtifactState;
 }> {
-  const file = await getFile(id);
+  const signal = AbortSignal.timeout(85_000);
+  const file = await getFile(id, signal);
   const sources = file.source_list ?? [];
   const notes = file.note_list ?? [];
 
   const txSeg = findSeg(sources, SEG.transaction);
   const olSeg = findSeg(sources, SEG.outline);
-  // Summary lives in note_list (auto_sum_note); fall back to any note segment.
+  // Uma anotação manual não é o resumo da gravação.
   const sumSeg =
     findSeg(notes, SEG.autoSum) ??
-    notes.find((n) => (n.data_type ?? '').toLowerCase().includes('sum')) ??
-    notes[0];
+    notes.find((n) => (n.data_type ?? '').toLowerCase().includes('sum'));
 
-  const [txRaw, olRaw, sumRaw] = await Promise.all([
-    txSeg ? resolveSegmentText(txSeg) : Promise.resolve(''),
-    olSeg ? resolveSegmentText(olSeg) : Promise.resolve(''),
-    sumSeg ? resolveSegmentText(sumSeg) : Promise.resolve(''),
+  const read = (kind: keyof ArtifactState, seg?: PlaudSegment) =>
+    retry && retry[kind] !== 'unavailable'
+      ? { status: retry[kind], text: '' }
+      : readSegment(seg, signal);
+  const [tx, outline, summary] = await Promise.all([
+    read('transcript', txSeg), read('topics', olSeg), read('summary', sumSeg),
   ]);
-
+  const transcript = tx.text ? parseTranscript(tx.text) : '';
+  const topics = outline.text ? parseTopics(outline.text) : [];
   return {
-    file,
-    transcript: txRaw ? parseTranscript(txRaw) : '',
-    summary: sumRaw.trim(),
-    topics: olRaw ? parseTopics(olRaw) : [],
+    file, transcript, summary: summary.text.trim(), topics,
+    artifacts: {
+      transcript: tx.text && tx.status === 'available' && !transcript.trim() ? 'absent' : tx.status,
+      summary: summary.status,
+      topics: outline.text && outline.status === 'available' && !topics.length ? 'absent' : outline.status,
+    },
   };
 }
 

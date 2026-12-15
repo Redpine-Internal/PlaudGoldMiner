@@ -51,8 +51,8 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
     }
 
     return NextResponse.json({ data: res.rows[0] });
-  } catch (error) {
-    console.error('[API] PATCH /api/opportunities/themes/[id] error:', error);
+  } catch {
+    console.error('[API] PATCH /api/opportunities/themes/[id] error:');
     return NextResponse.json({ error: 'Falha ao atualizar o tema' }, { status: 500 });
   }
 }

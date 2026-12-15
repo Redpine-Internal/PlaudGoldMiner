@@ -1,3 +1,4 @@
+import { conversationQueues, hasTranscript } from '@/lib/conversations/queue';
 import { NextRequest } from 'next/server';
 import { db, pool } from '@/lib/db';
 import { conversations } from '@/lib/db/schema';
@@ -13,6 +14,7 @@ import {
 } from '@/lib/validators/conversation';
 
 const listFilters = conversationListSchema.omit({ type: true, limit: true }).extend({
+  fila: z.enum(['processar', 'transcricao']).optional(),
   types: z.array(z.enum(CONVERSATION_TYPE_VALUES)),
   from: z.iso.date().optional(),
   to: z.iso.date().optional(),
@@ -23,7 +25,7 @@ const listFilters = conversationListSchema.omit({ type: true, limit: true }).ext
 
 const contentFlags = {
   hasSummary: "NULLIF(btrim(c.summary), '') IS NOT NULL",
-  hasTranscription: "NULLIF(btrim(c.transcription), '') IS NOT NULL",
+  hasTranscription: hasTranscript,
   // The live view and legacy app tables mix uuid and text identifiers.
   hasInsights: `${miningEligibleSql('c.type')} AND EXISTS (SELECT 1 FROM app_opportunities o WHERE o.conversation_id::text = c.id::text
     OR EXISTS (SELECT 1 FROM app_opportunity_sources s
@@ -35,6 +37,7 @@ export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
     const params = listFilters.parse({
+      fila: searchParams.get('fila') || undefined,
       status: searchParams.get('status') || undefined,
       types: collectionValues(searchParams, 'type'),
       from: searchParams.get('from') || undefined,
@@ -44,6 +47,7 @@ export async function GET(request: NextRequest) {
     const { limit, offset } = collectionPagination(searchParams);
     const filters: string[] = [];
     const values: unknown[] = [];
+    if (params.fila) filters.push(conversationQueues[params.fila]);
     if (params.status) {
       values.push(params.status);
       filters.push(`c.status = $${values.length}`);
@@ -70,7 +74,7 @@ export async function GET(request: NextRequest) {
     const [result, countResult] = await Promise.all([
       pool.query(`SELECT c.id, c.title, c.date, c.duration, c.type,
         CASE
-          WHEN c.source = 'plaud' AND NULLIF(btrim(c.transcription), '') IS NULL
+          WHEN ${conversationQueues.transcricao}
             THEN 'aguardando_transcricao'
           ELSE c.status
         END AS status,
@@ -94,7 +98,7 @@ export async function GET(request: NextRequest) {
     if (error instanceof z.ZodError) {
       return Response.json(formatZodError(error), { status: 400 });
     }
-    console.error('[API] GET /api/conversations error:', error);
+    console.error('[API] GET /api/conversations error:');
     return Response.json({ error: 'Internal server error' }, { status: 500 });
   }
 }
@@ -137,7 +141,7 @@ export async function POST(request: NextRequest) {
     if (error instanceof z.ZodError) {
       return Response.json(formatZodError(error), { status: 400 });
     }
-    console.error('[API] POST /api/conversations error:', error);
+    console.error('[API] POST /api/conversations error:');
     return Response.json({ error: 'Internal server error' }, { status: 500 });
   }
 }

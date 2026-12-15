@@ -19,8 +19,8 @@ export async function GET() {
         bio: row ? row.bio ?? '' : DEFAULT_PROFILE.bio,
       },
     });
-  } catch (error) {
-    console.error('Error fetching profile:', error);
+  } catch {
+    console.error('Error fetching profile:');
     return NextResponse.json({ error: 'Falha ao carregar o perfil' }, { status: 500 });
   }
 }
@@ -49,8 +49,8 @@ export async function PUT(request: NextRequest) {
         bio: saved ? saved.bio ?? '' : DEFAULT_PROFILE.bio,
       },
     });
-  } catch (error) {
-    console.error('Error saving profile:', error);
+  } catch {
+    console.error('Error saving profile:');
     return NextResponse.json({ error: 'Falha ao salvar o perfil' }, { status: 500 });
   }
 }

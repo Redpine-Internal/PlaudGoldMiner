@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useMemo, useRef, useState } from "react";
-import useSWR from "swr";
+import useSWR, { useSWRConfig } from "swr";
 import {
   EnrichmentContext,
   type EnrichmentSourceType,
@@ -23,8 +23,9 @@ interface OpenState {
 }
 
 export function EnrichmentProvider({ children }: { children: React.ReactNode }) {
+  const { mutate: refreshList } = useSWRConfig();
   const { data, mutate } = useSWR<{ data: InterestingItem[] }>(
-    "/api/enrichment/interesting",
+    "/api/enrichment/interesting?fields=keys",
     fetcher,
     { revalidateOnFocus: false }
   );
@@ -67,8 +68,9 @@ export function EnrichmentProvider({ children }: { children: React.ReactNode }) 
   );
 
   const refresh = useCallback(() => {
-    mutate();
-  }, [mutate]);
+    void mutate();
+    void refreshList("/api/enrichment/interesting");
+  }, [mutate, refreshList]);
 
   const value = useMemo(
     () => ({ isInteresting, openEnrichment, refresh }),

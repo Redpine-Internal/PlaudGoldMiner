@@ -60,12 +60,13 @@ const PerfilPage = () => {
     <div className="pgm-profile-page">
       <header className="pgm-profile-hero">
         <p className="pgm-page-eyebrow">Perfil</p>
-        <h1>Perfil</h1>
+        <h1>Perfil editorial</h1>
+        <p>Este perfil é compartilhado pela equipe e orienta o Clone. Evite dados pessoais ou confidenciais.</p>
       </header>
       {loadError ? <div role="alert"><p>Não foi possível carregar o perfil.</p><Button variant="outline" onClick={() => void mutate()}>Tentar novamente</Button></div> : null}
       {isLoading ? <p role="status">Carregando perfil...</p> : null}
 
-      <section className="pgm-profile-identity" aria-label="Identidade da conta">
+      <section className="pgm-profile-identity" aria-label="Identidade editorial">
         <span className="pgm-profile-avatar" aria-hidden>
             {(nome[0] || "A").toUpperCase()}
         </span>

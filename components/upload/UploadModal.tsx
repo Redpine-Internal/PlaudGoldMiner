@@ -2,6 +2,7 @@
 
 import { useState, useCallback } from 'react';
 import { X, Check } from 'lucide-react';
+import { saveUpload } from '@/components/upload/save-upload';
 import { DropZone } from './DropZone';
 import { UploadProgress, type UploadStatus } from './UploadProgress';
 import { MetadataForm } from './MetadataForm';
@@ -55,6 +56,7 @@ export function processedMetadataSuggestions(result: ProcessResponse, uploadedTi
 }
 
 export function UploadModal({ isOpen, onClose, onSuccess }: UploadModalProps) {
+  const [lastSaved, setLastSaved] = useState<string | null>(null);
   const [step, setStep] = useState<Step>('upload');
   const [status, setStatus] = useState<UploadStatus>('idle');
   const [progress, setProgress] = useState(0);
@@ -98,11 +100,9 @@ export function UploadModal({ isOpen, onClose, onSuccess }: UploadModalProps) {
       setStatus('success');
       setAiResult({ suggestedTitle: conversation.title });
 
-      // Move to metadata step after a brief pause
-      setTimeout(() => {
-        setStep('metadata');
-        setStatus('idle');
-      }, 500);
+      setMetadata(previous => ({ ...previous, title: conversation.title || '' }));
+      setStep('metadata');
+      setStatus('idle');
     } catch (err) {
       setStatus('error');
       setError(err instanceof Error ? err.message : 'Ocorreu um erro');
@@ -113,8 +113,9 @@ export function UploadModal({ isOpen, onClose, onSuccess }: UploadModalProps) {
     setMetadata(data);
   }, []);
 
+  const validMetadata = Boolean(metadata.title.trim()) && Number.isFinite(metadata.date.getTime());
   const handleSaveMetadata = async () => {
-    if (!conversationId) return;
+    if (!conversationId || !validMetadata) return;
 
     setStep('processing');
     setStatus('processing');
@@ -122,42 +123,11 @@ export function UploadModal({ isOpen, onClose, onSuccess }: UploadModalProps) {
     setError(null);
 
     try {
-      const response = await fetch(`/api/conversations/${conversationId}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: metadata.title,
-          type: metadata.type,
-          date: metadata.date.toISOString(),
-          duration: metadata.duration,
-          tags: metadata.tags,
-        }),
-      });
-
-      if (!response.ok) {
-        const data = await response.json();
-        throw new Error(data.error || 'Falha ao salvar os dados da conversa');
-      }
-
-      if (isMiningEligibleConversationType(metadata.type)) {
-        const processResponse = await fetch('/api/process', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ conversationId }),
-        });
-        if (!processResponse.ok) {
-          const data = await processResponse.json();
-          throw new Error(data.error || 'Falha ao processar o arquivo');
-        }
-      }
-
+      await saveUpload(conversationId, JSON.stringify(metadata), lastSaved,
+        isMiningEligibleConversationType(metadata.type), setLastSaved);
       setProgress(100);
-      setStatus('success');
-
-      setTimeout(() => {
-        onSuccess?.();
-        handleClose();
-      }, 1000);
+      onSuccess?.();
+      handleClose();
     } catch (err) {
       setStatus('error');
       setError(err instanceof Error ? err.message : 'Ocorreu um erro');
@@ -174,6 +144,7 @@ export function UploadModal({ isOpen, onClose, onSuccess }: UploadModalProps) {
     setProgress(0);
     setError(null);
     setConversationId(null);
+    setLastSaved(null);
     setAiResult(null);
     setMetadata({
       title: '',
@@ -294,9 +265,10 @@ export function UploadModal({ isOpen, onClose, onSuccess }: UploadModalProps) {
             </>
           )}
 
-          {step === 'metadata' && (
-            <>
+          <div hidden={step === 'upload'} aria-busy={isProcessing}>
+            {step !== 'upload' && <>
               <MetadataForm
+                initialData={metadata}
                 suggestedTitle={aiResult?.suggestedTitle}
                 suggestedType={aiResult?.suggestedType}
                 onChange={handleMetadataChange}
@@ -304,7 +276,7 @@ export function UploadModal({ isOpen, onClose, onSuccess }: UploadModalProps) {
               />
 
               {error && (
-                <p className="text-sm text-destructive">{error}</p>
+                <p role="alert" className="text-sm text-destructive">{error}</p>
               )}
 
               <div className="flex justify-end gap-3 pt-4">
@@ -317,15 +289,15 @@ export function UploadModal({ isOpen, onClose, onSuccess }: UploadModalProps) {
                 </button>
                 <button
                   onClick={handleSaveMetadata}
-                  disabled={isProcessing || !metadata.title}
+                  disabled={isProcessing || !validMetadata}
                   className="flex min-h-[48px] items-center gap-2 rounded-[6px] bg-primary px-4 py-2 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
                 >
                   <Check className="h-4 w-4" />
-                  Salvar Conversa
+                  {lastSaved && JSON.stringify(metadata) === lastSaved ? 'Repetir análise' : 'Salvar Conversa'}
                 </button>
               </div>
-            </>
-          )}
+            </>}
+          </div>
 
           {step === 'processing' && (
             <UploadProgress

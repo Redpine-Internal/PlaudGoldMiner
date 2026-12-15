@@ -27,7 +27,7 @@ globalForDb.__meetingsPool = pool;
 
 interface Dashboard {
   kpis: { conversations: number; opportunities: number; contents: number };
-  queue: { pendingConversations: number; suggestedContents: number };
+  queue: { pendingConversations: number; awaitingTranscription: number; suggestedContents: number };
   coverage: { linked: number; total: number; percent: number };
   evidence: {
     buckets: Array<{ sources: number; opportunities: number }>;
@@ -39,8 +39,22 @@ interface Dashboard {
   volume: Array<{ month: string; total: number }>;
   volumeTotal: number;
   volumeMax: number;
-  themeCoverage: { total: number; mapped: number; ungrouped: number; percent: number };
+  themeCoverage: { total: number; mapped: number; archived: number; ungrouped: number; percent: number };
 }
+
+// Contrato de controle independente do construtor de filtros da aplicação.
+// A associação direta é compatibilidade para o universo de negócios. Só uma
+// linha de evidência com reunião processada conta para a cobertura de fontes.
+const eligible = `SELECT * FROM conversations
+  WHERE type IN ('reuniao_comercial','diagnostico','projeto_cliente','mentoria','reuniao_interna','reuniao','informal')`;
+const active = `SELECT o.*
+    FROM app_opportunities o
+    WHERE o.status IS DISTINCT FROM 'descartada'
+      AND o.id IN (
+        SELECT x.id FROM app_opportunities x JOIN (${eligible}) c ON c.id=x.conversation_id
+        UNION
+        SELECT s.opportunity_id FROM app_opportunity_sources s JOIN (${eligible}) c ON c.id::text=s.conversation_id
+      )`;
 
 const failures: string[] = [];
 let passed = 0;
@@ -76,12 +90,15 @@ try {
   await scenario('KPIs e fila correspondem às contagens físicas', async () => {
     const { rows: [expected] } = await pool.query(`SELECT
       COUNT(*) FILTER (WHERE status = 'processado')::int AS processed,
-      COUNT(*) FILTER (WHERE status = 'pendente')::int AS pending,
-      (SELECT COUNT(*)::int FROM app_opportunities WHERE status IS DISTINCT FROM 'descartada') AS opportunities,
-      (SELECT COUNT(*)::int FROM app_contents WHERE status = 'sugerido') AS contents
-      FROM conversations`);
+      COUNT(*) FILTER (WHERE status = 'pendente' AND transcription ~ '[^[:space:]]')::int AS pending,
+      (SELECT count(*)::int FROM conversations WHERE source='plaud' AND COALESCE(transcription,'') !~ '[^[:space:]]') AS awaiting,
+      (SELECT COUNT(*)::int FROM (${active}) a) AS opportunities,
+      (SELECT COUNT(*)::int FROM app_contents a WHERE a.status = 'sugerido'
+        AND (NOT EXISTS (SELECT 1 FROM app_content_sources s WHERE s.content_id=a.id)
+         OR a.id IN (SELECT s.content_id FROM app_content_sources s JOIN (${eligible}) c ON c.id=s.conversation_id))) AS contents
+      FROM (${eligible}) e`);
     assert.deepEqual(data.kpis, { conversations: expected.processed, opportunities: expected.opportunities, contents: expected.contents });
-    assert.deepEqual(data.queue, { pendingConversations: expected.pending, suggestedContents: expected.contents });
+    assert.deepEqual(data.queue, { pendingConversations: expected.pending, awaitingTranscription: expected.awaiting, suggestedContents: expected.contents });
     console.log(`  SQL: ${expected.processed} processadas, ${expected.pending} pendentes, ${expected.opportunities} negócios ativos, ${expected.contents} conteúdos sugeridos.`);
   });
 
@@ -91,7 +108,7 @@ try {
         SELECT 1 FROM app_opportunity_sources s
         JOIN app_opportunities o ON o.id = s.opportunity_id
         WHERE s.conversation_id = c.id::text AND o.status IS DISTINCT FROM 'descartada'
-      ))::int AS linked FROM conversations c WHERE c.status = 'processado'`);
+      ))::int AS linked FROM (${eligible}) c WHERE c.status = 'processado'`);
     assert.deepEqual(data.coverage, { ...expected, percent: expected.total ? Math.round(expected.linked * 100 / expected.total) : 0 });
     assert.equal(data.coverage.total, data.kpis.conversations);
     console.log(`  SQL: ${expected.linked}/${expected.total} conversas cobertas.`);
@@ -100,10 +117,10 @@ try {
   await scenario('evidências: distribuição, fontes distintas, média e totais', async () => {
     const { rows: expected } = await pool.query<{ sources: number; opportunities: number }>(`WITH links AS (
       SELECT DISTINCT s.opportunity_id, c.id FROM app_opportunity_sources s
-      JOIN conversations c ON c.id::text = s.conversation_id WHERE c.status = 'processado'
+      JOIN (${eligible}) c ON c.id::text = s.conversation_id WHERE c.status = 'processado'
     ), quantities AS (
       SELECT o.id, (SELECT COUNT(*)::int FROM links l WHERE l.opportunity_id = o.id) AS sources
-      FROM app_opportunities o WHERE o.status IS DISTINCT FROM 'descartada'
+      FROM (${active}) o
     ) SELECT sources, COUNT(*)::int AS opportunities FROM quantities GROUP BY sources ORDER BY sources`);
     assert.deepEqual(data.evidence.buckets, expected);
     const total = expected.reduce((sum, row) => sum + row.opportunities, 0);
@@ -122,16 +139,16 @@ try {
     const { rows: expected } = await pool.query<{
       type: string; count: number; avg_score: number | null; conversations: number; top_titles: string[];
     }>(`SELECT totals.*,
-      (SELECT COUNT(DISTINCT c.id)::int FROM conversations c
+      (SELECT COUNT(DISTINCT c.id)::int FROM (${eligible}) c
        JOIN app_opportunity_sources s ON s.conversation_id = c.id::text
        JOIN app_opportunities o ON o.id = s.opportunity_id
        WHERE c.status = 'processado' AND o.status IS DISTINCT FROM 'descartada' AND o.type = totals.type) AS conversations,
-      ARRAY(SELECT o.title FROM app_opportunities o
+      ARRAY(SELECT o.title FROM (${active}) o
         WHERE o.type = totals.type AND o.status IS DISTINCT FROM 'descartada'
-        AND o.score IS NOT DISTINCT FROM (SELECT MAX(score) FROM app_opportunities
+        AND o.score IS NOT DISTINCT FROM (SELECT MAX(score) FROM (${active}) a
           WHERE type = totals.type AND status IS DISTINCT FROM 'descartada')) AS top_titles
       FROM (SELECT type, COUNT(*)::int AS count, ROUND(AVG(score))::int AS avg_score
-        FROM app_opportunities WHERE status IS DISTINCT FROM 'descartada' GROUP BY type) totals`);
+        FROM (${active}) a GROUP BY type) totals`);
     assert.equal(data.demand.length, expected.length);
     for (const row of expected) {
       const actual = data.demand.find((item) => item.type === row.type);
@@ -151,23 +168,23 @@ try {
   });
 
   await scenario('conversas recentes: IDs navegáveis, datas calendário e ordem', async () => {
-    const { rows: expected } = await pool.query<{ id: string; source_file_id: string | null; title: string; date: string | null }>(
-      "SELECT id::text, source_file_id, title, date::text FROM conversations WHERE status = 'processado' ORDER BY date DESC NULLS LAST"
+    const { rows: expected } = await pool.query<{ id: string; title: string; date: string | null }>(
+      `SELECT id::text, title, date::text FROM (${eligible}) c WHERE status='processado' ORDER BY date DESC NULLS LAST, id LIMIT 4`
     );
     assert.equal(data.recentConversations.length, Math.min(4, expected.length));
     for (const [index, recent] of data.recentConversations.entries()) {
-      const original = expected.find((row) => (row.source_file_id || row.id) === recent.id);
+      const original = expected[index];
+      assert.equal(recent.id, original.id);
       assert.ok(original, 'Conversa recente precisa existir e estar processada');
       assert.equal(recent.title, original.title);
       assert.equal(recent.date, original.date ?? '', 'DATE não pode mudar de dia pela conversão de fuso');
-      // Empates de data não têm desempate contratado pela rota.
       assert.equal(recent.date, expected[index].date ?? '', 'Recentes fora de ordem');
     }
   });
 
   await scenario('pipeline só contém negócios ativos e maiores pontuações', async () => {
     const { rows: expected } = await pool.query<{ id: string; title: string; status: string; score: number | null }>(
-      "SELECT id, title, status, score FROM app_opportunities WHERE status IS DISTINCT FROM 'descartada' ORDER BY score DESC NULLS LAST"
+      `SELECT id, title, status, score FROM (${active}) a ORDER BY score DESC NULLS LAST`
     );
     assert.equal(data.pipeline.length, Math.min(4, expected.length));
     for (const [index, item] of data.pipeline.entries()) {
@@ -180,7 +197,7 @@ try {
 
   await scenario('volume mensal: 12 meses completos, zeros, total e máximo', async () => {
     const { rows: expected } = await pool.query<{ month: string; total: number }>(`SELECT to_char(date, 'YYYY-MM') AS month, COUNT(*)::int AS total
-      FROM conversations WHERE status = 'processado'
+      FROM (${eligible}) c WHERE status = 'processado'
       AND date >= date_trunc('month', current_date) - interval '11 months'
       AND date < date_trunc('month', current_date) + interval '1 month'
       GROUP BY to_char(date, 'YYYY-MM')`);
@@ -194,11 +211,15 @@ try {
 
   await scenario('cobertura de temas conta negócios, sem duplicar associações', async () => {
     const { rows: [expected] } = await pool.query(`SELECT COUNT(*)::int AS total,
-      COUNT(*) FILTER (WHERE id IN (SELECT opportunity_id FROM app_business_theme_members))::int AS mapped
-      FROM app_opportunities WHERE status IS DISTINCT FROM 'descartada'`);
+      COUNT(*) FILTER (WHERE id IN (SELECT m.opportunity_id FROM app_business_theme_members m
+        JOIN app_business_themes t ON m.theme_id=t.id WHERE t.status IN ('ativo','priorizado')))::int AS mapped,
+      COUNT(*) FILTER (WHERE id IN (SELECT m.opportunity_id FROM app_business_theme_members m
+        JOIN app_business_themes t ON m.theme_id=t.id WHERE t.status='arquivado'))::int AS archived
+      FROM (${active}) a`);
     assert.equal(data.themeCoverage.total, expected.total);
     assert.equal(data.themeCoverage.mapped, expected.mapped);
-    assert.equal(data.themeCoverage.ungrouped, expected.total - expected.mapped);
+    assert.equal(data.themeCoverage.archived, expected.archived);
+    assert.equal(data.themeCoverage.ungrouped, expected.total - expected.mapped - expected.archived);
     assert.equal(data.themeCoverage.percent, expected.total ? Math.round(expected.mapped * 100 / expected.total) : 0);
   });
 } finally {

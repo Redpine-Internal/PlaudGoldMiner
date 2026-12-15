@@ -16,6 +16,15 @@ describe('encerramento da sessão', () => {
     expect(response.headers.get('location')).toBe('http://localhost/login');
   });
 
+  it('remove todos os fragmentos da sessão Drive sem apagar preferências', async () => {
+    signOut.mockResolvedValue({ error: null });
+    const input = request();
+    for (const name of ['__Secure-authjs.session-token.0','__Secure-authjs.session-token.1','theme']) input.cookies.set(name,'local');
+    const response = await POST(input);
+    expect(response.cookies.getAll().map(c => c.name)).toEqual(['__Secure-authjs.session-token.0','__Secure-authjs.session-token.1']);
+    expect(response.cookies.getAll().every(c => c.maxAge === 0)).toBe(true);
+  });
+
   it('não trata erro retornado pelo serviço como logout bem-sucedido', async () => {
     signOut.mockResolvedValue({ error: { message: 'Auth service unavailable' } });
     const response = await POST(request());

@@ -1,3 +1,4 @@
+import { conversationIdentity } from '@/lib/conversations/identity';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { conversations, opportunities } from '@/lib/db/schema';
@@ -9,17 +10,21 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { id } = await params;
+    const { id: reference } = await params;
 
-    const [conversation] = await db
-      .select({ type: conversations.type })
+    const [conversation, duplicate] = await db
+      .select({ id: conversations.id, type: conversations.type })
       .from(conversations)
-      .where(eq(conversations.id, id))
-      .limit(1);
+      .where(conversationIdentity(reference, request.nextUrl.searchParams.get('source') === 'plaud'))
+      .limit(2);
+    if (duplicate) {
+      return NextResponse.json({ error: 'Link ambíguo. Abra a conversa pelo acervo.' }, { status: 409 });
+    }
     if (!conversation || !isMiningEligibleConversationType(conversation.type)) {
       return NextResponse.json({ data: [] });
     }
 
+    const id = conversation.id;
     const result = await db
       .select()
       .from(opportunities)
@@ -29,8 +34,8 @@ export async function GET(
       ));
 
     return NextResponse.json({ data: result });
-  } catch (error) {
-    console.error('Error fetching opportunities:', error);
+  } catch {
+    console.error('[API] Falha ao consultar negócios da conversa.');
     return NextResponse.json(
       { error: 'Failed to fetch opportunities' },
       { status: 500 }

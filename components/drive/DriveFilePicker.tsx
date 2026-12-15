@@ -1,5 +1,6 @@
 'use client';
 
+import useSWR from 'swr';
 import Link from 'next/link';
 
 import { useState, useEffect } from 'react';
@@ -35,6 +36,12 @@ export function DriveFilePicker({
   isImporting = false,
 }: DriveFilePickerProps) {
   const { data: session } = useSession();
+  const { data: available, error: unavailable } = useSWR(session?.driveConnected ? null : '/api/auth/providers',
+    async (url: string) => {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error('Falha ao verificar o Drive');
+      return Boolean((await response.json()).google);
+    });
   const [files, setFiles] = useState<DriveFile[]>([]);
   const [folders, setFolders] = useState<DriveFile[]>([]);
   const [loading, setLoading] = useState(true);
@@ -75,10 +82,10 @@ export function DriveFilePicker({
   };
 
   useEffect(() => {
-    if (session?.accessToken) {
+    if (session?.driveConnected) {
       fetchFilesAndFolders(currentFolderId);
     }
-  }, [session?.accessToken, currentFolderId]);
+  }, [session?.driveConnected, currentFolderId]);
 
   const navigateToFolder = (folder: DriveFile) => {
     setSelectedFile(null);
@@ -111,7 +118,12 @@ export function DriveFilePicker({
     return <FileText className="h-5 w-5 text-[var(--bronze-deep)]" />;
   };
 
-  if (!session?.accessToken) {
+  if (!session?.driveConnected && !available) {
+    return <p className="p-8 text-center" role="status">{unavailable ? 'Falha ao verificar o Google Drive.' :
+      available === false ? 'Google Drive indisponível neste ambiente. Use Nova Conversa para enviar um arquivo.' :
+      'Verificando Google Drive…'}</p>;
+  }
+  if (!session?.driveConnected) {
     return (
       <div className="p-8 text-center">
         <p className="text-muted-foreground">

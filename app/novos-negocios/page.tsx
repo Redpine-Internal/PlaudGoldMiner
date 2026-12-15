@@ -2,6 +2,7 @@
 import { Suspense, useState, useMemo, useEffect, type CSSProperties } from "react";
 import useSWR from "swr";
 import { useRouter, useSearchParams } from "next/navigation";
+import type { MarketTerm } from '@/lib/business-themes/market';
 import { fetchJson } from "@/lib/http";
 import { Trash2 } from "lucide-react";
 import { useAppStore } from "@/stores/appStore";
@@ -48,6 +49,10 @@ interface ApiResponse {
 
 interface ThemesResponse {
   data: ThemeBoardTheme[];
+  archived?: Array<{ id: string; name: string }>;
+  dormant?: Array<{ id: string; name: string; status: string }>;
+  hasActive: boolean;
+  marketEnabled: boolean;
   ungrouped: number;
 }
 
@@ -82,26 +87,32 @@ const NovosNegociosPage = () => {
   const [onlyInteresting, setOnlyInteresting] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [genError, setGenError] = useState<string | null>(null);
+  const [continuation, setContinuation] = useState<GeneratePayload | null>(null);
   const [genNote, setGenNote] = useState<string | null>(null);
   const [genOpen, setGenOpen] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [regrouping, setRegrouping] = useState(false);
 
+  const [lastChange, setLastChange] = useState<string | null>(null);
+  const byTheme = f.view === "tema";
   const minScore = Number(f.minScore) || 0;
-  const query = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String((page - 1) * PAGE_SIZE) });
+  const query = new URLSearchParams();
   if (q.trim()) query.set("search", q.trim());
   if (f.status) query.set("status", f.status);
   f.types.forEach((type) => query.append("type", type));
   if (minScore) query.set("minScore", String(minScore));
   if (onlyInteresting) query.set("interesting", "true");
+  const themeFilters = query.toString();
+  if (byTheme) query.set("view", "tema");
+  query.set("limit", String(PAGE_SIZE));
+  query.set("offset", String((page - 1) * PAGE_SIZE));
   const { data, error, isLoading, mutate, isValidating } = useSWR<ApiResponse>(
     `/api/opportunities?${query}`,
     fetcher<ApiResponse>,
     { revalidateOnFocus: false }
   );
 
-  const byTheme = f.view === "tema";
   // Chave condicional: quem nunca alterna para "Por tema" não paga a requisição.
   const {
     data: themeData,
@@ -109,7 +120,7 @@ const NovosNegociosPage = () => {
     isLoading: themesLoading,
     mutate: mutateThemes,
   } = useSWR<ThemesResponse>(
-    byTheme ? "/api/opportunities/themes" : null,
+    byTheme ? `/api/opportunities/themes?${themeFilters}` : null,
     fetcher<ThemesResponse>,
     { revalidateOnFocus: false }
   );
@@ -118,11 +129,16 @@ const NovosNegociosPage = () => {
 
   const total = data?.total ?? 0;
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  useEffect(() => { if (onlyInteresting) void mutate(); }, [enrichment?.isInteresting, onlyInteresting, mutate]);
+  useEffect(() => {
+    if (onlyInteresting) {
+      void mutate();
+      if (byTheme) void mutateThemes();
+    }
+  }, [enrichment?.isInteresting, onlyInteresting, mutate, byTheme, mutateThemes]);
 
   useEffect(() => {
     setPage(1);
-  }, [q, f.status, f.types, minScore, onlyInteresting]);
+  }, [q, f.status, f.types, minScore, onlyInteresting, byTheme]);
   useEffect(() => {
     if (data && page > pageCount) setPage(pageCount);
   }, [page, pageCount, data]);
@@ -161,7 +177,7 @@ const NovosNegociosPage = () => {
   const generate = async (payload: GeneratePayload) => {
     setGenerating(true);
     setGenError(null);
-    setGenNote(null);
+    if (!payload.cursor) setGenNote(null);
     try {
       const res = await fetch("/api/opportunities/analyze", {
         method: "POST",
@@ -173,9 +189,10 @@ const NovosNegociosPage = () => {
         setGenError(body?.error || `Falha ao detectar novos negócios (HTTP ${res.status}).`);
         return;
       }
+      setContinuation(body?.nextCursor ? { ...payload, cursor: body.nextCursor } : null);
       setGenNote(body?.message ?? null);
       setGenOpen(false);
-      await mutate();
+      await Promise.all([mutate(), byTheme && mutateThemes()]);
     } catch (err) {
       console.error("Failed to detect opportunities:", err);
       setGenError("Não foi possível detectar novos negócios. Verifique a conexão e tente novamente.");
@@ -211,30 +228,25 @@ const NovosNegociosPage = () => {
     }
   };
 
-  // O agrupamento gasta uma chamada de IA e substitui o cache inteiro, então
-  // roda só quando o usuário pede — nunca ao abrir a página.
-  // `full` força reler o acervo inteiro e refazer todos os temas; o padrão é
-  // encaixar só os negócios novos nos temas que já existem.
-  const regroup = async (full = false) => {
+  const regroup = async (mode: "full" | "incremental" | "undo") => {
+    if (mode === "full" && !window.confirm("Agrupar com IA todos os negócios elegíveis do acervo? Os filtros desta página não limitam a operação. Temas priorizados, arquivados ou com notas mantêm seus vínculos.")) return;
     setRegrouping(true);
     setGenError(null);
     setGenNote(null);
     try {
-      // Com temas já na tela, encaixa só os negócios novos: é uma pergunta por
-      // órfão em vez de reler o acervo inteiro. O servidor cai sozinho no
-      // agrupamento completo quando não dá para seguir por esse caminho.
-      const incremental = !full && Boolean(themeData?.data.length);
       const res = await fetch("/api/opportunities/themes", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(incremental ? { mode: "incremental" } : {}),
+        body: JSON.stringify(mode === "undo" ? { mode, changeId: lastChange } : { mode }),
       });
       const body = await res.json().catch(() => null);
       if (!res.ok) {
         setGenError(body?.error || `Falha ao agrupar por tema (HTTP ${res.status}).`);
         return;
       }
+      setContinuation(null);
       setGenNote(body?.message ?? null);
+      setLastChange(body?.changeId ?? null);
       // A listagem também muda: cada card passa a carregar o tema novo.
       await Promise.all([mutateThemes(), mutate()]);
     } catch (err) {
@@ -262,11 +274,23 @@ const NovosNegociosPage = () => {
         return;
       }
       // Arquivar tira o tema da lista e a ordenação muda: recarrega do servidor.
-      await mutateThemes();
+      await Promise.all([mutateThemes(), mutate()]);
     } catch (err) {
       console.error("Failed to update theme status:", err);
       setGenError("Não foi possível atualizar o tema. Verifique a conexão e tente novamente.");
     }
+  };
+
+  const scanMarket = async (id: string, term: MarketTerm) => {
+    const response = await fetch(`/api/opportunities/themes/${id}/market`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ term, confirmed: true }),
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      throw new Error(body?.error || "Não foi possível pesquisar o mercado.");
+    }
+    await mutateThemes();
   };
 
   // Prioridade é a única coisa que o usuário edita no negócio. Atualização
@@ -289,6 +313,8 @@ const NovosNegociosPage = () => {
         const body = await res.json().catch(() => null);
         setGenError(body?.error || `Falha ao marcar a prioridade (HTTP ${res.status}).`);
         await mutate();
+      } else if (byTheme) {
+        await Promise.all([mutateThemes(), mutate()]);
       }
     } catch (err) {
       console.error("Failed to set priority:", err);
@@ -411,6 +437,8 @@ const NovosNegociosPage = () => {
           }}
         >
           {genNote}
+          {continuation ? <Button variant="outline" size="sm" disabled={generating}
+            onClick={() => void generate(continuation)}>Analisar próximo recorte</Button> : null}
         </div>
       ) : null}
 
@@ -449,14 +477,36 @@ const NovosNegociosPage = () => {
 
           {error || (byTheme && themesError) ? null : byTheme ? (
             <>
+            {lastChange ? <Button variant="outline" onClick={() => regroup("undo")} disabled={regrouping}>
+              Desfazer última alteração de vínculos
+            </Button> : null}
+            {themeData?.archived?.length ? (
+              <details className="ds-card" style={{ padding: 16, marginBottom: 12 }}>
+                <summary style={{ cursor: "pointer" }}>Temas arquivados no acervo ({themeData.archived.length})</summary>
+                {themeData.archived.map(theme => (
+                  <div key={theme.id} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 12, marginTop: 8 }}>
+                    <span>{theme.name}</span>
+                    <Button variant="outline" onClick={() => setThemeStatus(theme.id, "ativo")}>Restaurar</Button>
+                  </div>
+                ))}
+              </details>
+            ) : null}
+            {themeData?.dormant?.length ? (
+              <details className="ds-card" style={{ padding: 16, marginBottom: 12 }}>
+                <summary style={{ cursor: "pointer" }}>Temas sem vínculos com decisões preservadas ({themeData.dormant.length})</summary>
+                {themeData.dormant.map(theme => <p key={theme.id}>{theme.name} · {theme.status === "priorizado" ? "Perseguir" : "Acompanhando"}</p>)}
+              </details>
+            ) : null}
             {isLoading || themesLoading || visibleThemes.length || !themeData?.data.length ? <ThemeBoard
               themes={visibleThemes}
               items={opps}
               ungrouped={themeData?.ungrouped ?? 0}
               regrouping={regrouping}
               loading={isLoading || themesLoading}
-              onRegroup={() => regroup(false)}
-              onRegroupFull={() => regroup(true)}
+              hasActive={themeData?.hasActive}
+              onRegroup={() => regroup("incremental")}
+              onRegroupFull={() => regroup("full")}
+              onScan={themeData?.marketEnabled ? scanMarket : undefined}
               onSetPriority={setPriority}
               onSetThemeStatus={setThemeStatus}
               onOpenItem={openOpportunity}
@@ -464,8 +514,8 @@ const NovosNegociosPage = () => {
             {!isLoading && !opps.length ? <EmptyState icon="lightbulb" title="Nenhum negócio encontrado" message="Nenhum novo negócio corresponde aos filtros selecionados." /> : null}
             {!isLoading && ungroupedItems.length ? <section style={{ marginTop: 16 }}>
               <h2>Negócios fora dos temas exibidos</h2>
-              {!themesLoading && !visibleThemes.length && Boolean(themeData?.data.length) ? <Button variant="outline" onClick={() => regroup(false)} disabled={regrouping}>
-                {regrouping ? "Agrupando…" : "Reagrupar"}
+              {!themesLoading && !!themeData?.ungrouped && !visibleThemes.length && Boolean(themeData?.data.length) ? <Button variant="outline" onClick={() => regroup("incremental")} disabled={regrouping}>
+                {regrouping ? "Agrupando…" : "Reagrupar pendentes do acervo"}
               </Button> : null}
               {ungroupedItems.map((item) => <button key={item.id} type="button" className="ds-btn ds-btn--link" onClick={() => openOpportunity(item.id)}>{item.title}</button>)}
             </section> : null}

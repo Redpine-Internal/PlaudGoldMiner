@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { generateObject } from 'ai';
-import { anthropic, DEFAULT_MODEL } from '@/lib/ai/client';
+import { azure, DEFAULT_MODEL } from '@/lib/ai/client';
 import { pool } from '@/lib/db';
 import {
   articleDraftSchema,
@@ -16,6 +16,9 @@ interface ContentRow {
   subtype: string | null;
   theme: string;
   outline: string | null;
+  draft: string | null;
+  status: string;
+  editorial_version: number;
 }
 
 /**
@@ -25,13 +28,17 @@ interface ContentRow {
  * A publicação continua 100% humana.
  */
 export async function POST(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const { id } = await params;
+    const { expectedVersion } = await request.json().catch(() => null) ?? {};
+    if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 0) {
+      return NextResponse.json({ error: 'Atualize o conteúdo antes de gerar o rascunho.' }, { status: 428 });
+    }
     const contentRes = await pool.query<ContentRow>(
-      `SELECT id, title, platform, subtype, theme, outline
+      `SELECT id, title, platform, subtype, theme, outline, draft, status, editorial_version
          FROM app_contents c
         WHERE id=$1 AND ${contentIsEligibleSql('c')}
         LIMIT 1`,
@@ -41,6 +48,9 @@ export async function POST(
       return NextResponse.json({ error: 'Content not found' }, { status: 404 });
     }
     const content = contentRes.rows[0];
+    if (content.editorial_version !== expectedVersion || content.status === 'descartado') {
+      return NextResponse.json({ error: 'O conteúdo mudou. Atualize a lista.' }, { status: 409 });
+    }
 
     // Pauta: outline pode ser JSON {angle, points[]} ou texto puro (legado).
     let angle: string | null = null;
@@ -65,7 +75,7 @@ export async function POST(
     );
 
     const { object } = await generateObject({
-      model: anthropic(DEFAULT_MODEL),
+      model: azure(DEFAULT_MODEL),
       schema: articleDraftSchema,
       system: ARTICLE_DRAFT_SYSTEM_PROMPT,
       prompt: createArticleDraftPrompt({
@@ -86,14 +96,30 @@ export async function POST(
     const body = object.body.replace(/—/g, ',');
     const title = object.title.replace(/—/g, ',');
 
-    await pool.query(
-      `UPDATE app_contents SET draft=$2, kind='artigo_completo', status='rascunho' WHERE id=$1`,
-      [id, `# ${title}\n\n${body}`]
-    );
-
-    return NextResponse.json({ data: { id, title, draft: body, status: 'rascunho' } });
-  } catch (error) {
-    console.error('[API] POST /api/contents/[id]/draft error:', error);
-    return NextResponse.json({ error: 'Failed to generate draft' }, { status: 500 });
+    const draft = `# ${title}\n\n${body}`;
+    // Só a primeira geração grava automaticamente. Regerar devolve uma
+    // alternativa para revisão, sem alterar o rascunho ou a publicação.
+    const preview = content.draft !== null || content.status !== 'sugerido';
+    const result = preview
+      ? await pool.query(
+          `SELECT editorial_version FROM app_contents c WHERE c.id=$1
+             AND c.editorial_version=$2 AND c.status=$3
+             AND c.draft IS NOT DISTINCT FROM $4 AND ${contentIsEligibleSql('c')}`,
+          [id, expectedVersion, content.status, content.draft])
+      : await pool.query(
+          `UPDATE app_contents AS c SET draft=$3, kind='artigo_completo', status='rascunho',
+             editorial_version=editorial_version+1 WHERE c.id=$1 AND c.editorial_version=$2
+             AND c.status='sugerido' AND c.draft IS NULL AND ${contentIsEligibleSql('c')}
+             RETURNING editorial_version`, [id, expectedVersion, draft]);
+    if (!result.rowCount) {
+      return NextResponse.json({ error: 'O conteúdo mudou durante a geração. Nenhum texto foi substituído.' }, { status: 409 });
+    }
+    return NextResponse.json({ data: {
+      id, title, draft, preview, version: result.rows[0].editorial_version,
+      status: preview ? content.status : 'rascunho',
+    } });
+  } catch {
+    console.error('Falha ao gerar o rascunho');
+    return NextResponse.json({ error: 'Não foi possível gerar o rascunho.' }, { status: 500 });
   }
 }

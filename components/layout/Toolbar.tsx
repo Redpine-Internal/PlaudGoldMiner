@@ -140,8 +140,7 @@ const Toolbar = () => {
     try {
       const response = await fetch("/auth/signout", { method: "POST" });
       if (!response.ok) throw new Error("Falha ao sair");
-      router.replace("/login");
-      router.refresh();
+      window.location.replace("/login");
     } catch {
       setSignOutError("Não foi possível sair. Tente novamente pelo menu da conta.");
     }

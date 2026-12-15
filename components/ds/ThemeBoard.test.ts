@@ -1,11 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import {
-  themeWeight,
+  pageThemes,
   formatThemeWindow,
-  formatMarket,
+
   type ThemeBoardTheme,
   type ThemeBoardItem,
-} from './ThemeBoard';
+} from '@/components/ds/ThemeBoard';
+import { marketReading } from '@/components/ds/ThemeMarket';
+import { publicMarketSources } from '@/lib/business-themes/market';
 
 /**
  * A ordenação dos temas É a recomendação do acessório "decidir o que perseguir".
@@ -31,54 +33,17 @@ const item = (id: string, score: number): ThemeBoardItem => ({
   type: 'consultoria',
 });
 
-describe('themeWeight', () => {
-  it('põe na frente o tema que recorre em mais conversas com o mesmo score', () => {
-    const items = [item('a', 80), item('b', 80)];
-    const muito = themeWeight(tema({ opportunityIds: ['a'], conversationCount: 27 }), items);
-    const pouco = themeWeight(tema({ opportunityIds: ['b'], conversationCount: 2 }), items);
-
-    expect(muito).toBeGreaterThan(pouco);
-  });
-
-  it('não deixa a recorrência sozinha ganhar de um tema muito melhor', () => {
-    // Um assunto citado de passagem em muitas conversas não vale mais que um
-    // assunto forte: é o produto dos dois que decide, não a contagem.
-    const items = [item('a', 10), item('b', 90)];
-    const raso = themeWeight(tema({ opportunityIds: ['a'], conversationCount: 10 }), items);
-    const bom = themeWeight(tema({ opportunityIds: ['b'], conversationCount: 5 }), items);
-
-    expect(bom).toBeGreaterThan(raso);
-  });
-
-  it('usa a média dos scores, não a soma', () => {
-    // Com soma, três negócios fracos passariam à frente de um forte só por
-    // serem três. O tema não fica melhor por ter sido fatiado em mais cards.
-    const items = [item('a', 30), item('b', 30), item('c', 30), item('d', 85)];
-    const muitosFracos = themeWeight(
-      tema({ opportunityIds: ['a', 'b', 'c'], conversationCount: 4 }),
-      items
-    );
-    const umForte = themeWeight(tema({ opportunityIds: ['d'], conversationCount: 4 }), items);
-
-    expect(umForte).toBeGreaterThan(muitosFracos);
-  });
-
-  it('vale zero quando o tema não tem conversa nenhuma', () => {
-    // Sem fonte não há prova de origem; o tema não pode encabeçar a lista.
-    expect(themeWeight(tema({ opportunityIds: ['a'], conversationCount: 0 }), [item('a', 99)]))
-      .toBe(0);
-  });
-
-  it('ignora ids que não estão na página em vez de contá-los como zero', () => {
-    // A listagem vem paginada; um membro fora da página não pode derrubar a
-    // média do tema e rebaixá-lo por um motivo que não é dele.
-    const items = [item('a', 80)];
-    const comFantasma = themeWeight(
-      tema({ opportunityIds: ['a', 'sumido'], conversationCount: 3 }),
-      items
-    );
-
-    expect(comFantasma).toBe(3 * 80);
+describe('ordem global dos temas', () => {
+  it('não refaz a ordem do servidor com a média parcial da página', () => {
+    const temas = [
+      tema({ id: 'A', status: 'priorizado', opportunityIds: ['a1', 'a2'], conversationCount: 4 }),
+      tema({ id: 'B', opportunityIds: ['b1', 'b2'], conversationCount: 4 }),
+    ];
+    for (const page of [[item('b1', 50), item('a1', 10)], [item('b2', 50), item('a2', 90)]]) {
+      const result = pageThemes(temas, page);
+      expect(result.map(r => r.theme.id)).toEqual(['A', 'B']);
+      expect(result[0].members).toEqual([page[1]]);
+    }
   });
 });
 
@@ -131,43 +96,28 @@ describe('contagem de negócios do tema', () => {
   });
 });
 
-/**
- * A leitura de mercado entra na decisão ao lado da recorrência: um tema muito
- * citado cujo mercado já tem as grandes consultorias é disputa cara; um tema
- * menos citado sem especialista é campo aberto.
- */
-describe('formatMarket', () => {
-  it('não mostra nada quando o mercado nunca foi medido', () => {
-    expect(formatMarket(tema())).toBeNull();
+describe('leitura verificável do mercado', () => {
+  const now = Date.parse('2026-12-15');
+  const scan = tema({ marketSaturation: 0, marketContentOnly: false, marketConfidence: 0.83,
+    marketScannedAt: '2026-12-01', marketQuery: 'Termo público',
+    marketSources: [{ title: 'Fonte', url: 'https://exemplo.com' }] });
+
+  it('oculta uma leitura sem data, fontes, consulta ou confiança', () => {
+    for (const change of [{ marketScannedAt: 'inválida' }, { marketSources: [] },
+      { marketConfidence: null }, { marketQuery: null }]) {
+      expect(marketReading({ ...scan, ...change }, now)).toBeNull();
+    }
   });
 
-  it('separa mercado formado COM e SEM as grandes consultorias', () => {
-    // Mesmo nível de saturação, decisões opostas.
-    const comGrandes = formatMarket(tema({ marketSaturation: 2, marketBigPlayers: 0.9 }));
-    const semGrandes = formatMarket(tema({ marketSaturation: 2, marketBigPlayers: 0.1 }));
-
-    expect(comGrandes?.livre).toBe(false);
-    expect(semGrandes?.livre).toBe(true);
-    expect(semGrandes?.texto).toContain('sem as grandes');
+  it('identifica a leitura histórica e distingue zero ofertas de ausência de mercado', () => {
+    expect(marketReading(scan, now)).toMatchObject({ historical: false, confidence: 83, label: 'Nenhuma oferta encontrada nesta busca.' });
+    expect(marketReading({ ...scan, marketScannedAt: '2025-01-01' }, now)?.historical).toBe(true);
+    expect(marketReading({ ...scan, marketContentOnly: true }, now)?.label).toContain('informativo');
   });
 
-  it('marca campo aberto quando ninguém foi encontrado', () => {
-    const r = formatMarket(tema({ marketSaturation: 0, marketBigPlayers: 0 }));
-    expect(r?.livre).toBe(true);
-    expect(r?.texto).toBe('ninguém oferece');
-  });
-
-  it('pede conferência quando a busca só achou conteúdo', () => {
-    // Confundir "a busca não achou fornecedor" com "não existe fornecedor"
-    // faria a tela recomendar um tema pelo motivo errado.
-    const r = formatMarket(tema({ marketSaturation: 0, marketContentOnly: true }));
-    expect(r?.texto).toContain('conferir');
-    expect(r?.livre).toBe(false);
-  });
-
-  it('marca consolidado e disputado como não livre', () => {
-    const r = formatMarket(tema({ marketSaturation: 3, marketBigPlayers: 0.95 }));
-    expect(r?.livre).toBe(false);
-    expect(r?.texto).toContain('com as grandes');
+  it('rejeita protocolos inseguros e credenciais nas fontes do histórico', () => {
+    const sources = ['javascript:void(0)', 'file:///tmp/x', 'https://abc@exemplo.com', 'https://exemplo.com/ok']
+      .map(url => ({ title: 'Página', url }));
+    expect(publicMarketSources(sources)).toEqual([sources[3]]);
   });
 });

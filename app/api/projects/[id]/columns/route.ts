@@ -30,8 +30,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     );
     if (!result.rowCount) return NextResponse.json({ error: 'Project not found' }, { status: 404 });
     return NextResponse.json({ data: toColumn(result.rows[0]) }, { status: 201 });
-  } catch (error) {
-    console.error('Error creating project column:', error);
+  } catch {
+    console.error('Error creating project column:');
     return NextResponse.json({ error: 'Failed to create project column' }, { status: 500 });
   }
 }

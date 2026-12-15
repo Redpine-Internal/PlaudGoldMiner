@@ -8,16 +8,16 @@
     "start": "next start",
     "lint": "eslint",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit --incremental false"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "^2.0.100",
     "@ai-sdk/azure": "^2.0.129",
+    "@ai-sdk/provider": "2.0.3",
     "@supabase/ssr": "^0.12.5",
     "@supabase/supabase-js": "^2.112.4",
     "@types/pg": "^8.23.1",
     "ai": "^5.0.250",
-    "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "drizzle-orm": "^0.45.2",
     "googleapis": "^166.0.0",

@@ -63,7 +63,11 @@ export default function ProjetoPage() {
 
   const generate = async (action: "aprofundar" | "plano" | "riscos" | "conteudo") => {
     setGenerating(action); setMessage(null);
-    try { await request(`/api/projects/${projectId}/generate`, "POST", { action }); await mutate(); }
+    try {
+      const result = await request(`/api/projects/${projectId}/generate`, "POST", { action }) as { existing?: boolean };
+      if (result.existing) setMessage("Esta ação já foi executada para o título e a descrição atuais.");
+      await mutate();
+    }
     catch (err) { setMessage(err instanceof Error ? err.message : "Não foi possível gerar tarefas."); }
     finally { setGenerating(null); }
   };
@@ -128,8 +132,9 @@ export default function ProjetoPage() {
     {error ? <div role="alert" style={{ marginBottom: 16, padding: "10px 14px", background: "var(--alert-error-bg)", color: "var(--alert-error-fg)", border: "1px solid var(--alert-error-border)", borderRadius: "var(--radius-lg)" }}>Erro ao carregar o projeto. Tente novamente.</div> : null}
     {pendingMutation ? <p role="status">{generating ? "Gerando tarefas..." : "Salvando alterações..."}</p> : null}
 
+    <p style={{ fontSize: 13 }}>A IA usa o título e a descrição salvos. Repetir a ação com os mesmos dados mantém as tarefas existentes.</p>
     <div className="pgm-project-command-bar" aria-label="Ações de inteligência do projeto">
-      {actions.map(([action, label], index) => <Button key={action} className={index === 0 ? "pgm-project-command--primary" : ""} variant={index === 0 ? "primary" : "outline"} icon="sparkles" iconSpin={generating === action} disabled={!!generating || pendingMutation} onClick={() => generate(action)}>{generating === action ? "Gerando..." : label}</Button>)}
+      {actions.map(([action, label], index) => <Button key={action} className={index === 0 ? "pgm-project-command--primary" : ""} variant={index === 0 ? "primary" : "outline"} icon="sparkles" iconSpin={generating === action} disabled={!!generating || pendingMutation || editing || board.project.status === "arquivado"} onClick={() => generate(action)}>{generating === action ? "Gerando..." : label}</Button>)}
       <Button className="pgm-project-command--refresh" variant="outline" icon="refresh-cw" iconSpin={isValidating} disabled={pendingMutation || isValidating} onClick={() => mutate()} aria-label="Atualizar projeto" title="Atualizar projeto" />
     </div>
 

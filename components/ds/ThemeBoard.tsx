@@ -1,8 +1,10 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Icon } from "./Icon";
-import { Button } from "./Button";
+import { ThemeMarket } from "@/components/ds/ThemeMarket";
+import type { MarketTerm } from "@/lib/business-themes/market";
+import { Icon } from "@/components/ds/Icon";
+import { Button } from "@/components/ds/Button";
 import { formatOpportunityType } from "@/lib/presentation/labels";
 
 /**
@@ -37,38 +39,16 @@ export interface ThemeBoardTheme {
   firstSeenAt?: string | null;
   /** Conversa mais recente — é o que diz se o assunto esfriou. */
   lastSeenAt?: string | null;
-  /** Leitura de mercado: 0 ninguém oferece … 3 consolidado. Null = não medido. */
+  /** Leitura de mercado: 0 sem oferta na amostra … 3 consolidado. Null = não medido. */
   marketSaturation?: number | null;
   /** Probabilidade de haver grande consultoria entre os fornecedores. */
   marketBigPlayers?: number | null;
   /** A busca achou conteúdo, não ofertas — a leitura pede conferência. */
   marketContentOnly?: boolean | null;
   marketScannedAt?: string | null;
-}
-
-/**
- * Leitura curta do mercado para o cabeçalho do tema.
- *
- * A combinação é o que decide: demanda alta com as grandes consultorias na
- * frente é disputa cara; demanda menor sem especialista é campo aberto.
- * Nenhum dos dois números diz isso sozinho.
- */
-export function formatMarket(theme: ThemeBoardTheme): { texto: string; livre: boolean } | null {
-  if (theme.marketSaturation == null) return null;
-  if (theme.marketContentOnly) return { texto: 'mercado a conferir', livre: false };
-
-  const nivel = Math.round(theme.marketSaturation);
-  const comGrandes = (theme.marketBigPlayers ?? 0) > 0.5;
-
-  if (nivel === 0) return { texto: 'ninguém oferece', livre: true };
-  if (nivel === 1) return { texto: 'poucos fornecedores', livre: true };
-  if (nivel === 2)
-    return comGrandes
-      ? { texto: 'mercado formado', livre: false }
-      : { texto: 'mercado formado, sem as grandes', livre: true };
-  return comGrandes
-    ? { texto: 'consolidado, com as grandes', livre: false }
-    : { texto: 'consolidado entre especialistas', livre: false };
+  marketConfidence?: number | null;
+  marketQuery?: string | null;
+  marketSources?: Array<{ title: string; url: string }>;
 }
 
 export interface ThemeBoardProps {
@@ -79,6 +59,8 @@ export interface ThemeBoardProps {
   ungrouped: number;
   regrouping?: boolean;
   onRegroup: () => void;
+  onScan?: (id: string, term: MarketTerm) => Promise<void>;
+  hasActive?: boolean;
   /** Refaz todos os temas do zero. Sem isto, só o encaixe incremental aparece. */
   onRegroupFull?: () => void;
   onSetPriority: (id: string, priority: string | null) => void;
@@ -134,20 +116,14 @@ const PRIORITY_STYLE: Record<string, { bg: string; fg: string }> = {
   baixa: { bg: "var(--opp-descartada-bg)", fg: "var(--opp-descartada-fg)" },
 };
 
-/**
- * Peso do tema: recorrência × qualidade.
- *
- * Só recorrência põe na frente o assunto que todo mundo cita de passagem; só
- * score põe na frente um negócio ótimo que apareceu uma vez. O produto exige as
- * duas coisas. A média (e não a soma) dos scores evita que um tema ganhe
- * posição só por ter muitos cards fracos.
- */
-export function themeWeight(theme: ThemeBoardTheme, items: ThemeBoardItem[]): number {
-  const scores = theme.opportunityIds
-    .map((id) => items.find((i) => i.id === id)?.score)
-    .filter((s): s is number => typeof s === "number");
-  const avg = scores.length ? scores.reduce((a, b) => a + b, 0) / scores.length : 0;
-  return theme.conversationCount * avg;
+// A API ordena todos os membros elegíveis antes de aplicar o limite de página.
+// A UI apenas resolve os títulos dos negócios na página atual.
+export function pageThemes(themes: ThemeBoardTheme[], items: ThemeBoardItem[]) {
+  const byId = new Map(items.map(i => [i.id, i]));
+  return themes.map(theme => ({
+    theme,
+    members: theme.opportunityIds.map(id => byId.get(id)).filter((i): i is ThemeBoardItem => Boolean(i)),
+  }));
 }
 
 export function ThemeBoard({
@@ -157,6 +133,8 @@ export function ThemeBoard({
   regrouping = false,
   onRegroup,
   onRegroupFull,
+  onScan,
+  hasActive = themes.length > 0,
   onSetPriority,
   onOpenItem,
   onSetThemeStatus,
@@ -164,19 +142,7 @@ export function ThemeBoard({
 }: ThemeBoardProps) {
   const [openSources, setOpenSources] = useState<string | null>(null);
 
-  const ranked = useMemo(() => {
-    const byId = new Map(items.map((i) => [i.id, i]));
-    return themes
-      .map((t) => ({
-        theme: t,
-        weight: themeWeight(t, items),
-        // A ordem vem do SQL (score DESC); manter aqui evita reordenar na tela.
-        members: t.opportunityIds
-          .map((id) => byId.get(id))
-          .filter((i): i is ThemeBoardItem => Boolean(i)),
-      }))
-      .sort((a, b) => b.weight - a.weight);
-  }, [themes, items]);
+  const ranked = useMemo(() => pageThemes(themes, items), [themes, items]);
 
   if (loading) {
     return (
@@ -188,14 +154,16 @@ export function ThemeBoard({
     );
   }
 
-  if (!themes.length) {
+  if (!themes.length && !ungrouped) return null;
+
+  if (!themes.length && !hasActive) {
     return (
       <div
         className="ds-card"
         style={{ display: "grid", gap: 12, justifyItems: "start", padding: 24 }}
       >
         <span style={{ font: "600 16px/24px var(--fontFamily)" }}>
-          Os negócios ainda não foram agrupados
+          Há negócios sem tema no acervo
         </span>
         <span
           style={{
@@ -207,8 +175,8 @@ export function ThemeBoard({
           O agrupamento lê os títulos dos negócios e junta os que falam do mesmo assunto.
           Ele usa IA e roda só quando você pedir.
         </span>
-        <Button variant="primary" onClick={onRegroup} disabled={regrouping || !items.length}>
-          {regrouping ? "Agrupando…" : "Agrupar por tema"}
+        <Button variant="primary" onClick={onRegroupFull ?? onRegroup} disabled={regrouping}>
+          {regrouping ? "Agrupando…" : "Formar temas com IA"}
         </Button>
       </div>
     );
@@ -216,6 +184,10 @@ export function ThemeBoard({
 
   return (
     <div style={{ display: "grid", gap: 12 }}>
+      <p style={{ margin: 0, color: "var(--color-muted-foreground)", fontSize: 13 }}>
+        Temas priorizados aparecem primeiro. Em seguida conta o número de conversas distintas
+        multiplicado pelo score médio de todos os negócios elegíveis nos filtros.
+      </p>
       {ungrouped > 0 ? (
         <div
           role="status"
@@ -230,10 +202,10 @@ export function ThemeBoard({
         >
           <span style={{ font: "400 14px/22px var(--font-sans)" }}>
             {ungrouped === 1
-              ? "1 negócio novo ainda está fora dos temas."
-              : `${ungrouped} negócios novos ainda estão fora dos temas.`}
+              ? "1 negócio do acervo está sem tema."
+              : `${ungrouped} negócios do acervo estão sem tema.`}
           </span>
-          <div style={{ display: "flex", gap: 8, marginLeft: "auto" }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginLeft: "auto" }}>
             <Button variant="outline" onClick={onRegroup} disabled={regrouping}>
               {regrouping ? "Encaixando…" : "Encaixar nos temas"}
             </Button>
@@ -241,20 +213,25 @@ export function ThemeBoard({
                 saída quando o encaixe não resolve, não a ação do dia a dia. */}
             {onRegroupFull ? (
               <Button variant="ghost" onClick={onRegroupFull} disabled={regrouping}>
-                Refazer todos
+                Reagrupar temas sem decisões
               </Button>
             ) : null}
           </div>
         </div>
       ) : null}
 
+      {!ungrouped && onRegroupFull ? (
+        <div><Button variant="outline" onClick={onRegroupFull} disabled={regrouping}>
+          Reagrupar temas sem decisões
+        </Button></div>
+      ) : null}
       {ranked.map(({ theme, members }) => {
         const sourcesOpen = openSources === theme.id;
         // `opportunityIds` vem do servidor com TODOS os negócios do tema;
         // `members` só tem os que estão na página aberta.
         const totalMembers = theme.opportunityIds.length;
         const janela = formatThemeWindow(theme.firstSeenAt, theme.lastSeenAt);
-        const mercado = formatMarket(theme);
+
         return (
           <section
             key={theme.id}
@@ -290,20 +267,7 @@ export function ThemeBoard({
                       color: "var(--color-muted-foreground)",
                     }}
                   >
-                    {janela}
-                  </span>
-                ) : null}
-                {mercado ? (
-                  <span
-                    className="ds-badge ds-badge--compact"
-                    title="Leitura de mercado — confira as fontes antes de decidir"
-                    style={
-                      mercado.livre
-                        ? { background: 'var(--opp-qualificada-bg)', color: 'var(--opp-qualificada-fg)' }
-                        : { background: 'var(--opp-descartada-bg)', color: 'var(--opp-descartada-fg)' }
-                    }
-                  >
-                    {mercado.texto}
+                    Histórico do tema · {janela}
                   </span>
                 ) : null}
                 {onSetThemeStatus ? (
@@ -325,6 +289,7 @@ export function ThemeBoard({
                 </p>
               ) : null}
             </header>
+            <ThemeMarket theme={theme} onScan={onScan} />
 
             <ul style={{ display: "grid", gap: 8, listStyle: "none", margin: 0, padding: 0 }}>
               {members.map((m) => (

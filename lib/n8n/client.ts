@@ -1,10 +1,3 @@
-// Typed client for the n8n I/O boundary (Fase A — connection layer, non-breaking).
-// ehs-insights never talks to Postgres directly; everything goes through these webhooks.
-//
-// Auth: confirmed by inspecting the `Validate` node of workflows 02–07 — they check
-// `headers['x-plaude-api-key']` against a fixed 64-char key. Webhook 01 (process-meeting)
-// has NO auth. So we send the secret as `x-plaude-api-key`; harmless for 01.
-
 import {
   N8N_WEBHOOKS,
   type N8nWebhookId,
@@ -12,7 +5,20 @@ import {
   type N8nExecutionStatus,
 } from './types';
 
-export const N8N_BASE_URL = process.env.N8N_BASE_URL || 'https://n8n-prd.mychatbot.us';
+// N8N_WEBHOOK_URL é o nome legado do segredo. Ambos representam a origem.
+export function n8nOrigin(base?: string, legacy?: string): string {
+  const parse = (raw: string) => {
+    const url = new URL(raw);
+    if (url.username || url.password || url.pathname !== '/' || url.search || url.hash ||
+        url.protocol !== 'https:') throw new Error('Origem inválida');
+    return url.origin;
+  };
+  try {
+    const origin = parse(base || legacy || '');
+    return base && legacy && parse(legacy) !== origin ? '' : origin;
+  } catch { return ''; }
+}
+export const N8N_BASE_URL = n8nOrigin(process.env.N8N_BASE_URL, process.env.N8N_WEBHOOK_URL);
 const N8N_WEBHOOK_SECRET = process.env.N8N_WEBHOOK_SECRET || '';
 
 export function isN8nConfigured(): boolean {
@@ -38,6 +44,7 @@ export async function callWebhook<T = unknown>(
   payload: unknown,
   init?: { timeoutMs?: number; signal?: AbortSignal }
 ): Promise<N8nResult<T>> {
+  if (!isN8nConfigured()) return { ok: false, error: 'n8n não configurado' };
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), init?.timeoutMs ?? 20_000);
   if (init?.signal) init.signal.addEventListener('abort', () => controller.abort());
@@ -45,6 +52,7 @@ export async function callWebhook<T = unknown>(
   try {
     const res = await fetch(webhookUrl(id), {
       method: 'POST',
+      redirect: 'error',
       headers: authHeaders(),
       body: JSON.stringify(payload ?? {}),
       signal: controller.signal,
@@ -54,8 +62,8 @@ export async function callWebhook<T = unknown>(
     }
     const data = (await res.json().catch(() => ({}))) as T;
     return { ok: true, data };
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
+  } catch {
+    const msg = 'Falha de comunicação com n8n';
     return { ok: false, error: `n8n ${id} request failed: ${msg}` };
   } finally {
     clearTimeout(timeout);
@@ -102,6 +110,7 @@ export async function pingWebhookAuth(): Promise<{ authOk?: boolean; status?: nu
  */
 export async function pingN8n(): Promise<N8nHealth> {
   const base = { configured: isN8nConfigured(), baseUrl: N8N_BASE_URL };
+  if (!base.configured) return { ...base, reachable: false };
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8_000);
   try {
@@ -112,8 +121,8 @@ export async function pingN8n(): Promise<N8nHealth> {
     });
     // Any HTTP response (even 401/404) means the host is reachable.
     return { ...base, reachable: true, status: res.status };
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
+  } catch {
+    const msg = 'Falha de comunicação com n8n';
     return { ...base, reachable: false, error: msg };
   } finally {
     clearTimeout(timeout);

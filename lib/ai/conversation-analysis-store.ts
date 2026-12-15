@@ -1,3 +1,5 @@
+import { normalizePlaudFileId } from '@/lib/conversations/identity';
+import { revision } from '@/lib/ai/mining-run';
 import { z } from 'zod';
 import { pool } from '@/lib/db';
 import type { TranscriptionResult } from '@/lib/ai/prompts/process-transcription';
@@ -30,6 +32,8 @@ interface AnalysisRow {
   status: string;
   updated_at: Date | string;
   ai_analysis: unknown;
+  ai_revision: string | null;
+  transcription: string | null;
   topics: unknown;
   participants: unknown;
   legacy_summary: string | null;
@@ -113,6 +117,8 @@ async function findAnalysis(whereSql: string, value: string): Promise<Conversati
             m.status,
             m.updated_at,
             m.metadata->'ai_analysis' AS ai_analysis,
+            m.metadata->>'ai_revision' AS ai_revision,
+            CASE WHEN m.metadata ? 'ai_revision' THEN m.transcription END AS transcription,
             m.metadata->'topics' AS topics,
             COALESCE(m.metadata->'participants', m.participants) AS participants,
             COALESCE(m.metadata->>'type', 'nao_classificado') AS type,
@@ -133,6 +139,9 @@ async function findAnalysis(whereSql: string, value: string): Promise<Conversati
   const row = result.rows[0];
   if (!row) return null;
 
+  if (row.ai_revision && row.ai_revision !== revision([row.type, row.transcription])) {
+    return { localConversationId: row.id, type: row.type ?? 'nao_classificado', analysis: null };
+  }
   const stored = conversationAiAnalysisSchema.safeParse(row.ai_analysis);
   const analysis = stored.success ? stored.data : analysisFromRow(row);
 
@@ -155,5 +164,8 @@ export function getConversationAiAnalysisById(
 export function getConversationAiAnalysisByPlaudFileId(
   fileId: string
 ): Promise<ConversationAiAnalysisLookup | null> {
-  return findAnalysis("m.metadata->>'plaud_file_id' = $1", fileId);
+  return findAnalysis(
+    "m.source IN ('plaud','plaud-mcp') AND regexp_replace(m.metadata->>'plaud_file_id', '^of_', '') = $1",
+    normalizePlaudFileId(fileId)
+  );
 }

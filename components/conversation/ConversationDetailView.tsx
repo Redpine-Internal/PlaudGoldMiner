@@ -29,6 +29,7 @@ interface ConversationDetail {
   source: string;
   localConversationId?: string | null;
   aiAnalysis?: ConversationAiAnalysis | null;
+  suggestedType?: ConversationType | null;
 }
 
 interface Opportunity {
@@ -76,27 +77,29 @@ function parseList(raw: string | null): string[] {
   }
 }
 
-const isPlaudId = (id: string) => /^[0-9a-f]{32}$/i.test(id);
-
-export function ConversationDetailView({ id }: { id: string }) {
-  return <ConversationDetailContent key={id} id={id} />;
+export function ConversationDetailView({ id, remotePlaud = false }: { id: string; remotePlaud?: boolean }) {
+  const url = `/api/conversations/${encodeURIComponent(id)}${remotePlaud ? "?source=plaud" : ""}`;
+  return <ConversationDetailContent key={url} id={id} url={url} />;
 }
 
-function ConversationDetailContent({ id }: { id: string }) {
+function ConversationDetailContent({ id, url }: { id: string; url: string }) {
   const router = useRouter();
   const [tab, setTab] = useState<Tab>("resumo");
   const [analyzing, setAnalyzing] = useState(false);
   const [analyzeError, setAnalyzeError] = useState<string | null>(null);
-  const plaud = isPlaudId(id);
+
 
   const { data: conversationData, error: conversationError, isLoading, isValidating, mutate: mutateConversation } = useSWR<{ data: ConversationDetail }>(
-    plaud ? `/api/plaud/files/${id}` : `/api/conversations/${id}`,
+    url,
     fetchConversationResource,
     { revalidateOnFocus: false, shouldRetryOnError: false },
   );
-  const opportunityConversationId = conversationData?.data ? (plaud ? conversationData.data.localConversationId : id) : null;
+  const c = conversationData?.data;
+  const plaud = c?.source === "plaud";
+  const localId = c?.localConversationId ?? (plaud ? null : c?.id);
+  const eligible = isMiningEligibleConversationType(c?.type);
   const { data: opportunitiesData, error: opportunitiesError, isLoading: loadingOpportunities, isValidating: validatingOpportunities, mutate: mutateOpportunities } = useSWR<{ data: Opportunity[] }>(
-    opportunityConversationId ? `/api/conversations/${opportunityConversationId}/opportunities` : null,
+    eligible && localId ? `/api/conversations/${localId}/opportunities` : null,
     fetchConversationResource,
     { revalidateOnFocus: false, shouldRetryOnError: false }
   );
@@ -105,26 +108,24 @@ function ConversationDetailContent({ id }: { id: string }) {
     setAnalyzing(true);
     setAnalyzeError(null);
     try {
-      const res = await fetch("/api/plaud/analyze", {
+      const res = await fetch(localId ? "/api/process" : "/api/plaud/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ fileId: id }),
+        body: JSON.stringify(localId ? { conversationId: localId } : { fileId: c?.id ?? id }),
       });
       const json = await res.json();
+      if (!localId && res.status === 409 && json?.data?.conversationId) {
+        router.replace(`/conversas/${json.data.conversationId}`);
+        return;
+      }
       if (!res.ok) {
         throw new Error(json?.error || "Falha ao analisar a conversa.");
       }
-      await mutateConversation((current) => current ? {
-        data: {
-          ...current.data,
-          localConversationId: json.data.conversationId,
-          aiAnalysis: json.data.aiAnalysis,
-        },
-      } : current, { revalidate: false });
-      setTab("analise");
-      setAnalyzing(false);
+      await Promise.all([mutateConversation(), mutateOpportunities()]);
+      setTab(json.data.aiAnalysis ? "analise" : "insights");
     } catch (e) {
       setAnalyzeError(e instanceof Error ? e.message : "Falha ao analisar a conversa.");
+    } finally {
       setAnalyzing(false);
     }
   };
@@ -162,8 +163,7 @@ function ConversationDetailContent({ id }: { id: string }) {
     );
   }
 
-  const c = conversationData?.data;
-  const opps = opportunitiesData?.data || [];
+  const opps = eligible ? opportunitiesData?.data ?? [] : [];
 
   if (!c) {
     return (
@@ -191,14 +191,19 @@ function ConversationDetailContent({ id }: { id: string }) {
         <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
           <TypeBadge type={c.type} />
           <StatusBadge status={status} />
-          {(plaud ? c.localConversationId : c.id) ? (
+          {localId ? (
             <ConversationTypeSelect
-              conversationId={(plaud ? c.localConversationId : c.id) as string}
+              conversationId={localId}
               value={c.type}
-              onSaved={(type) => void mutateConversation(
-                (current) => current ? { data: { ...current.data, type } } : current,
-                { revalidate: false }
-              )}
+              onSaved={(type) => {
+                setTab("resumo");
+                setAnalyzeError(null);
+                void mutateOpportunities({ data: [] }, { revalidate: isMiningEligibleConversationType(type) });
+                void mutateConversation(
+                  current => current ? { data: { ...current.data, type, aiAnalysis: null, suggestedType: null } } : current,
+                  { revalidate: true }
+                );
+              }}
             />
           ) : null}
         </div>
@@ -217,22 +222,26 @@ function ConversationDetailContent({ id }: { id: string }) {
         {c.audioUrl ? (
           <ConversationAudio key={c.audioUrl} url={c.audioUrl} title={c.title} onRefresh={() => mutateConversation()} refreshing={isValidating} />
         ) : null}
-        {/* Bridge: turn a real Plaud recording into local opportunities. Only for
-            Plaud conversations that already have a transcription to analyze. */}
-        {plaud && c.transcription && !c.aiAnalysis && isMiningEligibleConversationType(c.type) ? (
+        {c.suggestedType === "treinamento" ? (
+          <p>Esta gravação parece uma apresentação. Confira se o tipo adequado é Treinamento.</p>
+        ) : null}
+        {c.transcription?.trim() && ((!localId && plaud) ||
+          (eligible && (plaud ? !c.aiAnalysis : c.status !== "processado"))) ? (
           <div style={{ marginTop: 16, display: "flex", flexDirection: "column", gap: 8 }}>
             <Button icon={analyzing ? "reload" : "sparkles"} iconSpin={analyzing} disabled={analyzing} onClick={analyze} style={{ alignSelf: "flex-start" }}>
-              {analyzing ? "Analisando..." : "Analisar conversa"}
+              {analyzing ? "Aguarde…" : localId ? "Analisar conversa" : "Adicionar ao acervo"}
             </Button>
             {analyzeError ? (
               <span role="alert" style={{ font: "400 13px/18px var(--font-sans)", color: "var(--accent-error)" }}>{analyzeError}</span>
             ) : (
               <span style={{ font: "400 12px/16px var(--font-sans)", color: "var(--color-muted-foreground)" }}>
-                Gera uma análise própria e novos negócios sem substituir o resumo original do Plaud.
+                {!localId ? "Adicione a gravação para classificá-la antes de analisar."
+                  : plaud ? "Gera uma análise própria e novos negócios sem substituir o resumo original do Plaud."
+                    : "Gera uma análise e identifica novos negócios nesta conversa."}
               </span>
             )}
           </div>
-        ) : plaud && c.transcription && !c.aiAnalysis ? (
+        ) : c.transcription?.trim() && !eligible ? (
           <p style={{ marginTop: 16, color: "var(--color-muted-foreground)" }}>
             Classifique esta gravação como uma reunião elegível para liberar a análise. Treinamentos permanecem somente no acervo.
           </p>

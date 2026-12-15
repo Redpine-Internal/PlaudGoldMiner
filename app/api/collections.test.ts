@@ -6,7 +6,7 @@ const { query, responses } = vi.hoisted(() => {
   return { responses, query: vi.fn(async () => responses.shift() ?? { rows: [] }) };
 });
 vi.mock('@/lib/db', () => ({ pool: { query }, db: {} }));
-vi.mock('@/lib/n8n/enrich', () => ({ enrichWithConversation: async (rows: unknown[]) => rows }));
+vi.mock('@/lib/presentation/conversation-enrichment', () => ({ enrichWithConversation: async (rows: unknown[]) => rows }));
 
 import { GET as conversations } from '@/app/api/conversations/route';
 import { GET as contents } from '@/app/api/contents/route';
@@ -125,7 +125,7 @@ describe('acervo unificado de conversas', () => {
     for (const [sql] of [list, count]) {
       expect(sql).toContain('c.date >= $3::date');
       expect(sql).toContain("c.date < $4::date + INTERVAL '1 day'");
-      expect(sql).toContain("NULLIF(btrim(c.transcription), '') IS NOT NULL");
+      expect(sql).toContain("COALESCE(c.transcription, '') ~ '[^[:space:]]'");
       expect(sql).toContain('app_opportunity_sources');
       expect(sql).toContain('o.conversation_id::text = c.id::text');
       expect(sql).toContain('s.conversation_id::text = c.id::text');

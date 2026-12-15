@@ -138,7 +138,7 @@ const filterLabelStyle: React.CSSProperties = {
   marginBottom: 8,
 };
 
-const ConversasView = ({ initialSearch }: { initialSearch: string }) => {
+const ConversasView = ({ initialSearch, queue }: { initialSearch: string; queue: string }) => {
   const router = useRouter();
   const { mutate: mutateCache } = useSWRConfig();
   const isMobile = useIsMobile();
@@ -151,7 +151,7 @@ const ConversasView = ({ initialSearch }: { initialSearch: string }) => {
   // inicial E reativo do filtro de busca; edição local não altera a URL.
   const [q, setQ] = useState(initialSearch);
 
-  const [f, setF] = usePersistedFilters<ConvFilters>("conversas", INITIAL_FILTERS);
+  const [f, setF] = usePersistedFilters<ConvFilters>(queue ? null : "conversas", INITIAL_FILTERS);
   const { types, period, content, from = "", to = "" } = f;
   const [showFilters, setShowFilters] = useState(false);
   const filterKey = JSON.stringify([q, types, period, content, from, to, source]);
@@ -160,6 +160,7 @@ const ConversasView = ({ initialSearch }: { initialSearch: string }) => {
   const setPage = (next: number | ((current: number) => number)) => setPagination({ key: filterKey, page: typeof next === "function" ? next(page) : next });
   if (pagination.key !== filterKey) setPagination({ key: filterKey, page: 1 });
   const query = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String((page - 1) * PAGE_SIZE) });
+  if (queue) query.set("fila", queue);
   if (q.trim()) query.set("search", q.trim());
   types.forEach((type) => query.append("type", type));
   content.forEach((flag) => query.append("content", flag));
@@ -230,6 +231,7 @@ const ConversasView = ({ initialSearch }: { initialSearch: string }) => {
         <FilterChip active={!livePlaud} onClick={() => setSource("acervo")}>Acervo</FilterChip>
         <FilterChip active={livePlaud} onClick={() => setSource("plaud")}>Disponíveis no Plaud</FilterChip>
       </div>
+      {queue && !livePlaud && <p>{queue === "processar" ? "Conversas para processar" : "Aguardando transcrição do Plaud"} · <Button variant="outline" onClick={() => router.replace("/conversas")}>Sair da fila</Button></p>}
       {livePlaud ? <p style={{ color: "var(--color-muted-foreground)", marginBottom: 16 }}>Gravações diretamente do Plaud. Use “Sincronizar com Plaud” para incluí-las no acervo e pesquisar com todos os filtros.</p> : null}
 
       {!livePlaud ? <div style={{ display: "flex", flexDirection: "column", gap: 16, marginBottom: 24 }}>
@@ -355,12 +357,9 @@ const ConversasView = ({ initialSearch }: { initialSearch: string }) => {
                       livePlaud={livePlaud}
                       isMobile={isMobile}
                       onTypeSaved={() => void mutate()}
-                      // O acervo sempre navega pelo id interno. A rota por id do
-                      // Plaud (32 hex) existe para a aba "Disponíveis no Plaud",
-                      // onde a gravação ainda não foi ingerida — usá-la aqui faz
-                      // o detalhe consultar a API do Plaud em vez do banco, e
-                      // toda conversa cujo plaud_file_id é hex puro dá 404.
-                      onSelect={() => router.push(`/conversas/${livePlaud && c.sourceFileId ? c.sourceFileId : c.id}`)}
+                      onSelect={() => router.push(livePlaud
+                        ? `/conversas/${encodeURIComponent(c.id)}?source=plaud`
+                        : `/conversas/${c.id}`)}
                     />
                   ))}
                 </GlassList>
@@ -390,7 +389,7 @@ const ConversasView = ({ initialSearch }: { initialSearch: string }) => {
       </div> : null}
 
       <UploadModal isOpen={uploadOpen} onClose={() => setUploadOpen(false)} onSuccess={imported} />
-      <DriveImportModal isOpen={driveOpen} onClose={() => setDriveOpen(false)} onSuccess={imported} />
+      {driveOpen && <DriveImportModal isOpen onClose={() => setDriveOpen(false)} onSuccess={imported} />}
     </div>
   );
 };
@@ -566,7 +565,9 @@ const ConversasPage = () => (
 function ConversasQuery() {
   const searchParams = useSearchParams();
   const q = searchParams.get("q") ?? "";
-  return <ConversasView key={q} initialSearch={q} />;
+  const value = searchParams.get("fila");
+  const queue = value === "processar" || value === "transcricao" ? value : "";
+  return <ConversasView key={JSON.stringify([q, queue])} initialSearch={q} queue={queue} />;
 }
 
 export default ConversasPage;

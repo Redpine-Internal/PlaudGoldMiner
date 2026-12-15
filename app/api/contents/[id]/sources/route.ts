@@ -44,8 +44,8 @@ export async function GET(
         excerpt: r.excerpt,
       })),
     });
-  } catch (error) {
-    console.error('Error fetching content sources:', error);
+  } catch {
+    console.error('Error fetching content sources:');
     return NextResponse.json(
       { error: 'Failed to fetch content sources' },
       { status: 500 }

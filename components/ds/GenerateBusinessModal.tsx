@@ -22,6 +22,7 @@ export type GenerateMode = "pending" | "period" | "selection" | "single";
 export interface GeneratePayload {
   mode: GenerateMode;
   runId?: string;
+  cursor?: { date: string | null; id: string };
   from?: string;
   to?: string;
   conversationIds?: string[];
@@ -117,8 +118,18 @@ export function GenerateBusinessModal({ onClose, onGenerate, busy = false }: Pro
     (mode === "selection" && !picked.length) ||
     (mode === "single" && !picked.length);
 
+  const { data: preview, error: previewError } = useSWR(
+    !invalid && (mode === "pending" || mode === "period") ? ["/api/opportunities/analyze", mode, from, to] : null,
+    async ([url, selectedMode, start, end]: string[]) => {
+      const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: selectedMode, from: start, to: end, preview: true }) });
+      if (!response.ok) throw new Error("Falha ao contar as reuniões.");
+      return response.json() as Promise<{ eligible: number; selected: number }>;
+    }, { revalidateOnFocus: false, shouldRetryOnError: false }
+  );
+  const blocked = invalid || (!needsList && (!preview?.selected || Boolean(previewError)));
   const submit = () => {
-    if (invalid || busy) return;
+    if (blocked || busy) return;
     if (mode === "period") onGenerate({ runId, mode, from, to });
     else if (mode === "selection") onGenerate({ runId, mode, conversationIds: picked });
     else if (mode === "single") onGenerate({ runId, mode, conversationId: picked[0] });
@@ -309,6 +320,12 @@ export function GenerateBusinessModal({ onClose, onGenerate, busy = false }: Pro
           </div>
         ) : null}
 
+        {preview && !needsList && !invalid ? (
+          <p role="status">Serão analisadas {preview.selected} de {preview.eligible} reuniões elegíveis.
+            {preview.selected < preview.eligible ? " Cada recorte mede recorrência separadamente. Você poderá avançar após a análise." : ""}
+          </p>
+        ) : previewError ? <p role="alert">Não foi possível contar as reuniões.</p> : null}
+
         <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <input type="checkbox" checked={!!runId} disabled={busy}
             onChange={event => setRunId(event.target.checked ? crypto.randomUUID() : undefined)} />
@@ -319,7 +336,7 @@ export function GenerateBusinessModal({ onClose, onGenerate, busy = false }: Pro
           <Button variant="outline" onClick={onClose} disabled={busy}>
             Cancelar
           </Button>
-          <Button variant="primary" icon="sparkles" iconSpin={busy} onClick={submit} disabled={busy || invalid}>
+          <Button variant="primary" icon="sparkles" iconSpin={busy} onClick={submit} disabled={busy || blocked}>
             {busy ? "Detectando..." : "Detectar"}
           </Button>
         </div>

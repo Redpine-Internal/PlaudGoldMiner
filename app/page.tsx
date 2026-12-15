@@ -29,6 +29,7 @@ interface DashboardData {
   themeCoverage: {
     total: number;
     mapped: number;
+    archived: number;
     ungrouped: number;
     percent: number;
     updatedAt: string | null;
@@ -89,15 +90,21 @@ const DashboardPage = () => {
   const [themeRefreshError, setThemeRefreshError] = useState<string | null>(null);
   const data = response?.data;
 
-  const refreshThemes = async () => {
+  const [themeChange, setThemeChange] = useState<string | null>(null);
+  const refreshThemes = async (undo = false) => {
     setIsRefreshingThemes(true);
     setThemeRefreshError(null);
     try {
-      const response = await fetch("/api/opportunities/themes", { method: "POST" });
+      const response = await fetch("/api/opportunities/themes", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(undo ? { mode: "undo", changeId: themeChange }
+          : { mode: data?.themes.length ? "incremental" : "full" }),
+      });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) {
         throw new Error(result.error || "Não foi possível atualizar a inteligência.");
       }
+      setThemeChange(result.changeId ?? null);
       await mutate();
     } catch (error) {
       setThemeRefreshError(
@@ -125,7 +132,7 @@ const DashboardPage = () => {
           count: data.queue.pendingConversations,
           label: data.queue.pendingConversations === 1 ? "conversa para processar" : "conversas para processar",
           action: "Processar",
-          href: "/conversas",
+          href: "/conversas?fila=processar",
         },
         {
           id: "awaiting-transcription",
@@ -135,14 +142,14 @@ const DashboardPage = () => {
               ? "gravação aguardando transcrição do Plaud"
               : "gravações aguardando transcrição do Plaud",
           action: "Acompanhar",
-          href: "/conversas",
+          href: "/conversas?fila=transcricao",
         },
         {
           id: "contents",
           count: data.queue.suggestedContents,
-          label: data.queue.suggestedContents === 1 ? "conteúdo para aprovar" : "conteúdos para aprovar",
+          label: data.queue.suggestedContents === 1 ? "conteúdo sugerido" : "conteúdos sugeridos",
           action: "Revisar",
-          href: "/conteudos",
+          href: "/conteudos?fila=revisar",
         },
       ]
     : [];
@@ -366,22 +373,29 @@ const DashboardPage = () => {
         <section className="ds-card dashboard-themes" aria-labelledby="themes-title">
           <div className="dashboard-section-heading">
             <div><p className="dashboard-section-kicker">Inteligência da base</p><h2 id="themes-title">Temas de negócios</h2></div>
-            {(data?.themeCoverage?.total ?? 0) > 0 ? (
+            {themeChange ? <button type="button" className="dashboard-text-action"
+              onClick={() => refreshThemes(true)} disabled={isRefreshingThemes}>
+              Desfazer alteração de vínculos
+            </button> : null}
+            {(data?.themeCoverage?.ungrouped ?? 0) > 0 ? (
               <button
                 type="button"
                 className="dashboard-text-action"
-                onClick={refreshThemes}
+                onClick={() => refreshThemes()}
                 disabled={isRefreshingThemes}
               >
-                {isRefreshingThemes ? "Atualizando…" : "Atualizar inteligência"}
+                {isRefreshingThemes ? "Atualizando…" : data?.themes.length ? "Encaixar novos negócios" : "Formar temas com IA"}
               </button>
             ) : null}
           </div>
           <p className="dashboard-muted dashboard-theme-coverage">
-            A IA agrupou {data?.themeCoverage?.mapped ?? 0} de {data?.themeCoverage?.total ?? 0} negócios ativos ({data?.themeCoverage?.percent ?? 0}%).
+            Temas ativos cobrem {data?.themeCoverage?.mapped ?? 0} de {data?.themeCoverage?.total ?? 0} negócios ({data?.themeCoverage?.percent ?? 0}%).
+            {(data?.themeCoverage?.archived ?? 0) > 0
+              ? ` Há ${data?.themeCoverage?.archived} em temas arquivados.`
+              : ""}
             {(data?.themeCoverage?.ungrouped ?? 0) > 0
               ? ` ${data?.themeCoverage?.ungrouped} aguardam reagrupamento.`
-              : " A leitura está completa para a base atual."}
+              : " Não há negócios pendentes de encaixe."}
             {formatUpdatedAt(data?.themeCoverage?.updatedAt)
               ? ` Atualizada em ${formatUpdatedAt(data?.themeCoverage?.updatedAt)}.`
               : ""}

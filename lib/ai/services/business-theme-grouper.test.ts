@@ -22,7 +22,7 @@ vi.mock('ai', () => ({
 }));
 
 vi.mock('@/lib/ai/client', () => ({
-  anthropic: () => 'modelo-fake',
+  azure: () => 'modelo-fake',
   DEFAULT_MODEL: 'fake',
   RETRY_CONFIG: { maxRetries: 0, maxRateLimitWaits: 0 },
   getRetryDelay: () => 0,
@@ -70,48 +70,19 @@ describe('cobertura dos negócios', () => {
     expect(res.data[1].opportunityIds).toEqual(['b']);
   });
 
-  it('dá tema próprio ao negócio que a IA esqueceu', async () => {
-    // Acontece com listas longas: o modelo para antes do fim. Sem este resgate o
-    // negócio 'c' sumiria da tela.
-    responses.push({ themes: [tema('Cultura', ['N1', 'N2'])] });
-
-    const res = await groupBusinessThemes([neg('a'), neg('b'), neg('c', 'Gestão viária')]);
-
-    expect(res.success).toBe(true);
-    if (!res.success) return;
-    const ids = res.data.flatMap((t) => t.opportunityIds);
-    expect(ids.sort()).toEqual(['a', 'b', 'c']);
-    // O órfão vira um tema com o próprio título, para não virar "Outros".
-    expect(res.data.find((t) => t.opportunityIds.includes('c'))?.name).toBe('Gestão viária');
+  it.each([
+    ['omissão', [tema('Cultura', ['N1'])]],
+    ['resposta vazia', []],
+    ['duplicação', [tema('A', ['N1', 'N2']), tema('B', ['[n2]'])]],
+    ['referência desconhecida', [tema('Cultura', ['N1', 'N2', 'N99'])]],
+    ['tema sem membros', [tema('A', []), tema('B', ['N1', 'N2'])]],
+    ['nome vazio', [tema('   ', ['N1', 'N2'])]],
+  ] as const)('rejeita o lote com %s', async (_, themes) => {
+    responses.push({ themes: [...themes] });
+    const res = await groupBusinessThemes([neg('a'), neg('b')]);
+    expect(res).toMatchObject({ success: false, error: { code: 'VALIDATION_ERROR' } });
   });
 
-  it('usa o subtipo como nome do tema do órfão quando ele existe', async () => {
-    responses.push({ themes: [] });
-
-    const res = await groupBusinessThemes([neg('a', 'Título longo e prolixo', 'Consultoria em PGR')]);
-
-    expect(res.success).toBe(true);
-    if (!res.success) return;
-    expect(res.data[0].name).toBe('Consultoria em PGR');
-  });
-
-  it('não deixa o mesmo negócio em dois temas', async () => {
-    // O modelo repete refs quando um negócio parece caber em dois lugares. Um
-    // card duplicado infla a recorrência e distorce a ordenação.
-    responses.push({ themes: [tema('Cultura', ['N1', 'N2']), tema('Liderança', ['N2', 'N3'])] });
-
-    const res = await groupBusinessThemes([neg('a'), neg('b'), neg('c')]);
-
-    expect(res.success).toBe(true);
-    if (!res.success) return;
-    const ids = res.data.flatMap((t) => t.opportunityIds);
-    expect(new Set(ids).size).toBe(ids.length);
-    // O primeiro tema fica com o negócio disputado.
-    expect(res.data.find((t) => t.name === 'Cultura')?.opportunityIds).toContain('b');
-  });
-});
-
-describe('resolução de refs', () => {
   it('aceita refs entre colchetes e em caixa baixa', async () => {
     responses.push({ themes: [tema('Cultura', ['[N1]', 'n2'])] });
 
@@ -122,40 +93,6 @@ describe('resolução de refs', () => {
     expect(res.data[0].opportunityIds).toEqual(['a', 'b']);
   });
 
-  it('ignora ref inventada sem perder o resto do tema', async () => {
-    responses.push({ themes: [tema('Cultura', ['N1', 'N99'])] });
-
-    const res = await groupBusinessThemes([neg('a'), neg('b')]);
-
-    expect(res.success).toBe(true);
-    if (!res.success) return;
-    const cultura = res.data.find((t) => t.name === 'Cultura');
-    expect(cultura?.opportunityIds).toEqual(['a']);
-    // 'b' não foi para lugar nenhum, então precisa ter sido resgatado.
-    expect(res.data.flatMap((t) => t.opportunityIds).sort()).toEqual(['a', 'b']);
-  });
-
-  it('descarta tema que ficou sem nenhum negócio válido', async () => {
-    responses.push({ themes: [tema('Fantasma', ['N7', 'N9']), tema('Real', ['N1'])] });
-
-    const res = await groupBusinessThemes([neg('a')]);
-
-    expect(res.success).toBe(true);
-    if (!res.success) return;
-    expect(res.data.map((t) => t.name)).toEqual(['Real']);
-  });
-
-  it('descarta tema sem nome', async () => {
-    responses.push({ themes: [tema('   ', ['N1'])] });
-
-    const res = await groupBusinessThemes([neg('a', 'Gestão de EPIs')]);
-
-    expect(res.success).toBe(true);
-    if (!res.success) return;
-    // O negócio não se perde: cai no resgate de órfãos.
-    expect(res.data).toHaveLength(1);
-    expect(res.data[0].name).toBe('Gestão de EPIs');
-  });
 });
 
 describe('ordenação', () => {

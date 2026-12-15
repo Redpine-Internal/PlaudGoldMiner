@@ -1,3 +1,4 @@
+import { plaudIdentity } from '@/lib/conversations/identity';
 import { NextResponse } from 'next/server';
 import { getFileContent } from '@/lib/plaud/client';
 import { PlaudAuthError, PLAUD_AUTH_CLIENT_MESSAGE } from '@/lib/plaud/tokens';
@@ -30,7 +31,7 @@ export async function GET(_request: Request, ctx: { params: Promise<{ id: string
         type: conversations.type,
       })
       .from(conversations)
-      .where(eq(conversations.sourceFileId, id))
+      .where(plaudIdentity(id))
       .limit(1);
 
     let hasInsights = false;
@@ -64,13 +65,13 @@ export async function GET(_request: Request, ctx: { params: Promise<{ id: string
     });
   } catch (error) {
     if (error instanceof PlaudAuthError) {
-      console.error('Plaud auth error fetching file status:', error);
+      console.error('Plaud auth error fetching file status');
       return NextResponse.json(
         { error: PLAUD_AUTH_CLIENT_MESSAGE, code: 'plaud_auth' },
         { status: 401 }
       );
     }
-    console.error('Error fetching Plaud file status:', error);
+    console.error('Error fetching Plaud file status');
     return NextResponse.json({ error: 'Falha ao consultar o Plaud.' }, { status: 502 });
   }
 }

@@ -166,7 +166,7 @@ describe('runFullIngest', () => {
     const result = await runFullIngest('manual');
 
     expect(mocks.ingestPlaudFile).toHaveBeenCalledOnce();
-    expect(mocks.ingestPlaudFile).toHaveBeenCalledWith('pending', { allowCreate: false });
+    expect(mocks.ingestPlaudFile).toHaveBeenCalledWith('pending', expect.objectContaining({ allowCreate: false }));
     expect(result.ingest).toMatchObject({
       total: 2,
       created: 1,

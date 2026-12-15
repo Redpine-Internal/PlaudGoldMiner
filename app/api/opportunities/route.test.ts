@@ -33,7 +33,7 @@ vi.mock('@/lib/db', () => ({
 
 // A rota enriquece os cards com dados da conversa via n8n. Aqui a identidade
 // basta: o enriquecimento tem sua própria responsabilidade.
-vi.mock('@/lib/n8n/enrich', () => ({
+vi.mock('@/lib/presentation/conversation-enrichment', () => ({
   enrichWithConversation: async (rows: unknown[]) => rows,
 }));
 

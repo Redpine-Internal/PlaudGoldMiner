@@ -51,8 +51,8 @@ export async function GET(request: NextRequest) {
     ]);
 
     return NextResponse.json({ data: projects.rows, total: Number(count.rows[0]?.total ?? 0), counts: statusCounts(counts.rows), limit, offset });
-  } catch (error) {
-    console.error('Error fetching projects:', error);
+  } catch {
+    console.error('Error fetching projects:');
     return NextResponse.json({ error: 'Failed to fetch projects' }, { status: 500 });
   }
 }
@@ -65,14 +65,39 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'title is required' }, { status: 400 });
     }
 
+    const linked = sourceType != null || sourceId != null;
+    if (linked && (!['opportunity', 'insight', 'content'].includes(sourceType) ||
+        typeof sourceId !== 'string' || !sourceId.trim())) {
+      return NextResponse.json({ error: 'Origem inválida.' }, { status: 400 });
+    }
+    if (description != null && typeof description !== 'string') {
+      return NextResponse.json({ error: 'Descrição inválida.' }, { status: 400 });
+    }
+    const originId = linked ? sourceId.trim() : null;
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      // Um arquivado continua acessível pela origem. Se já houver duplicatas,
+      // preferimos o mais recente não arquivado sem apagar ou reativar quadros.
+      if (linked) {
+        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 57))',
+          [JSON.stringify([sourceType, originId])]);
+        const existing = await client.query<ProjectRow>(
+          `SELECT ${PROJECT_FIELDS} FROM app_projects
+            WHERE source_type = $1 AND source_id = $2
+            ORDER BY (status = 'arquivado') ASC, created_at DESC, id DESC LIMIT 1 FOR UPDATE`,
+          [sourceType, originId]
+        );
+        if (existing.rows.length) {
+          await client.query('COMMIT');
+          return NextResponse.json({ data: existing.rows[0], existing: true });
+        }
+      }
       const project = await client.query<ProjectRow>(
         `INSERT INTO app_projects (id, title, description, status, source_type, source_id, created_at)
          VALUES ($1, $2, $3, DEFAULT, $4, $5, NOW())
          RETURNING ${PROJECT_FIELDS}`,
-        [crypto.randomUUID(), title.trim(), description ?? null, sourceType ?? null, sourceId ?? null]
+        [crypto.randomUUID(), title.trim(), description ?? null, sourceType ?? null, originId]
       );
       for (const [name, position] of [['Backlog', 1000], ['To Do', 2000], ['Doing', 3000], ['Done', 4000]] as const) {
         await client.query(
@@ -88,8 +113,8 @@ export async function POST(request: NextRequest) {
     } finally {
       client.release();
     }
-  } catch (error) {
-    console.error('Error creating project:', error);
+  } catch {
+    console.error('Falha ao abrir projeto');
     return NextResponse.json({ error: 'Failed to create project' }, { status: 500 });
   }
 }

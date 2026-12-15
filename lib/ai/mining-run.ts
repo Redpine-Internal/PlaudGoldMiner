@@ -6,7 +6,9 @@ import { isMiningEligibleConversationType } from '@/lib/conversations/classifica
 
 export type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 export type Conversation = typeof conversations.$inferSelect;
-export type Receipt = { sources: Record<string, string[]>; groups?: number };
+export type Receipt = { sources: Record<string, string[]>; groups?: number;
+  coverage?: { eligible: number; selected: number; material: 'transcricao' | 'resumo'; mode: string; completedAt: string };
+};
 export class MiningConflict extends Error {}
 
 export function revision(input: unknown) {

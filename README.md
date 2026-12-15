@@ -13,8 +13,9 @@ que ninguém conseguiria responder à mão:
 2. **O que disso vira receita?** Nem todo padrão é oportunidade. O sistema qualifica.
 3. **O que eu publico sobre isso?** Cada oportunidade vira pauta de conteúdo com evidência.
 
-Tudo o que a IA afirma vem com o trecho da conversa que sustenta a afirmação, linkado à
-origem. Nada de insight sem prova.
+Confira as fontes antes de usar um resultado comercial. A localização de uma fala na
+transcrição confirma o texto. A atribuição do falante e a interpretação exigem revisão.
+Pautas legadas podem aparecer sem trecho de origem.
 
 ---
 
@@ -77,7 +78,7 @@ O glossário completo, com os termos a evitar, está em [`CONTEXT.md`](./CONTEXT
 | Estado | Zustand, SWR | Estado local simples; cache de dados no cliente |
 | Banco | Supabase Postgres + Drizzle ORM | Compartilhado com os agentes n8n; migrou de SQLite/libSQL |
 | Autenticação | Supabase Auth (email/senha) | Sessão validada no middleware, a cada request |
-| IA | Azure OpenAI (análise) + Anthropic Claude (clone), via AI SDK | `generateObject` com schema Zod garante saída estruturada |
+| IA | Azure OpenAI para análise e Clone via AI SDK | `generateObject` com schema Zod garante saída estruturada |
 | Ingestão | API do Plaud | Varredura completa e idempotente, com reconciliação diária |
 | Automação | n8n (webhooks) | Pipeline de embeddings e agentes, fora deste app |
 | Deploy | Docker → Google Cloud Run | Escala a zero; secrets no Secret Manager |
@@ -97,8 +98,8 @@ que instâncias concorrentes não invalidem o token uma da outra. Ver
 **Agrupamento de temas é cacheado.** Sem cache, abrir "Novos Negócios" gastaria cota da Azure
 a cada visita.
 
-**A ingestão é idempotente e completa.** Gravação sem resumo é processada, não ignorada —
-completude é requisito, não otimização.
+**A ingestão avança em etapas.** O histórico registra o progresso. Uma transcrição
+pode estar disponível enquanto o resumo ainda aguarda recuperação.
 
 ---
 
@@ -129,14 +130,17 @@ de considerar pronto.
 |---|---|
 | `npm run dev` | Servidor de desenvolvimento (porta 3000) |
 | `npm run build` | Build de produção (gera `.next/standalone`) |
-| `npm test` | Testes unitários (Vitest) |
+| `npm test` | Vitest com PostgreSQL efêmero quando `initdb` e `pg_ctl` estão disponíveis a um usuário comum |
 | `npm run lint` | ESLint |
+| `npm run typecheck` | TypeScript |
+| `node --import tsx scripts/qa/sql-contracts.mts` | Contratos dos handlers com PostgreSQL obrigatório, provedor simulado e banco descartável |
 
 ---
 
 ## Variáveis de ambiente
 
-Nenhuma vai para a imagem — `.dockerignore` exclui `.env*`. Em produção vêm do Secret Manager.
+O build incorpora as duas variáveis públicas do Supabase. O Cloud Run recebe os
+segredos de execução pelo Secret Manager. Os arquivos `.env*` ficam fora do pacote.
 
 **Obrigatórias**
 
@@ -147,38 +151,54 @@ Nenhuma vai para a imagem — `.dockerignore` exclui `.env*`. Em produção vêm
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Idem — pública por design |
 | `SUPABASE_URL_SISTEMA` · `SUPABASE_SERVICE_ROLE_KEY_SISTEMA` | Operações server-side |
 | `AUTH_SECRET` | Assinatura de sessão |
-| `AZURE_OPENAI_API_KEY` · `_RESOURCE_NAME` · `_DEPLOYMENT` | Análise por IA |
+| `AZURE_OPENAI_API_KEY` · `AZURE_OPENAI_RESOURCE_NAME` ou `AZURE_OPENAI_BASE_URL` · `AZURE_OPENAI_DEPLOYMENT` | Análise, redação e Clone |
 
 **Opcionais**
 
 | Variável | Efeito se ausente |
 |---|---|
-| `ANTHROPIC_API_KEY` | Clone conversacional indisponível |
-| `N8N_WEBHOOK_URL` · `N8N_WEBHOOK_SECRET` | Integração n8n inativa |
+| `TYPESAFE_API_KEY` | Julgamento tipado, classificação de falantes e leitura de mercado indisponíveis |
+| `EXA_API_KEY` | Pesquisa de mercado indisponível |
+| `N8N_BASE_URL` ou `N8N_WEBHOOK_URL` · `N8N_WEBHOOK_SECRET` | Integração n8n inativa. Informe apenas a origem HTTPS, sem caminho. Se usar ambos, precisam coincidir |
 | `INGEST_CRON_SECRET` | Segredo obrigatório da reconciliação agendada do Plaud |
 | `PLAUD_INGEST_MIN_INTERVAL_MS` | Intervalo mínimo entre detalhes do Plaud; padrão `1200` ms para respeitar 60 requisições/minuto |
 | `GOOGLE_CLIENT_ID` · `GOOGLE_CLIENT_SECRET` | Importação do Google Drive indisponível. **Não afeta o login** nem a ingestão do Plaud |
 | `AZURE_OPENAI_TPM` | Assume 10.000 tokens/minuto |
 
-O pipeline do Plaud não depende do Google em nenhum ponto — Drive é via alternativa de
-entrada, para transcrições que não vieram do gravador.
+Drive requer também `AUTH_SECRET` e callback OAuth `/api/auth/callback/google`.
+O Cloud Build atual não injeta as duas variáveis Google. O login principal usa Supabase.
+O ping do n8n verifica apenas a comunicação com o destino configurado. O Plaud usa o
+token rotativo no banco. O arquivo do MCP é exclusivo do desenvolvimento local.
 
----
+### Dados e fornecedores
+
+O perfil editorial e o acervo são compartilhados pelos operadores autorizados.
+Azure pode receber textos, títulos, fontes e o contexto selecionado no Clone.
+TypeSafe recebe os trechos necessários ao julgamento e os resultados públicos para
+avaliação de mercado. A pesquisa no Exa usa o termo de catálogo confirmado na tela.
+O Plaud recebe pedidos de inventário e detalhe. O Drive lista arquivos e fornece
+o documento escolhido após autorização. As rotas de anexos exigem sessão e usam
+links assinados por 60 segundos. Mantenha o bucket `idea-enrichment` privado.
+
+Os recortes de negócios têm continuidade por data e ID. A recorrência vale dentro de
+cada recorte. Para exportar, `dateBasis=conversation` considera a data da fonte e
+`dateBasis=artifact` usa a criação do artefato em UTC. A opção padrão `legacy`
+mantém o comportamento anterior, com datas aplicadas apenas às conversas.
 
 ## Deploy
 
-Google Cloud Run, via Cloud Build:
+Na `main`, o GitHub Actions exige Node 22, PostgreSQL local, `npm ci`, lint,
+tipagem, testes, build e inicialização standalone. O job de publicação confere o
+commit atual. Ele isola o pacote antes da autenticação WIF e o envia ao Cloud Build.
+O Cloud Build gera a imagem e publica no Cloud Run.
 
-```bash
-gcloud builds submit --project=plaudgoldminersistema --config=cloudbuild.yaml \
-  --substitutions=_NEXT_PUBLIC_SUPABASE_URL="<url>",_NEXT_PUBLIC_SUPABASE_ANON_KEY="<anon key>"
-```
-
-As duas substitutions são obrigatórias: as `NEXT_PUBLIC_*` entram no bundle **no momento do
-build**. Se forem vazias, a imagem sai sem configuração do Supabase e o login quebra.
-
-O pipeline faz build → push no Artifact Registry → deploy. Segredos vêm do Secret Manager em
-runtime.
+Antes de publicar alterações de esquema, aplique as migrações aditivas pendentes de
+`scripts/migrations` em ordem no banco de destino e confira o resultado. A entrega
+automática não executa SQL de produção. A base em `scripts/qa/fixtures/base.sql`
+serve exclusivamente para ensaios locais de instalação e atualização. O pooler
+usa TLS com verificação de nome e a [CA do Supabase](https://supabase.com/docs/guides/platform/ssl-enforcement).
+Em uma reversão, redirecione o tráfego para a revisão saudável e preserve as
+colunas, o histórico e as restrições de leitura dos anexos.
 
 Após o primeiro deploy que inclui `INGEST_CRON_SECRET`, configure ou atualize a
 reconciliação diária do Plaud com:

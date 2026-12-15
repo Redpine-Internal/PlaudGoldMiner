@@ -10,6 +10,10 @@ async function main() {
     ok: true,
     summary: {
       total: 3,
+      progress: {
+        mode: 'reconciliation', planned: 1, confirmed: 1, interrupted: 0,
+        deferred: 0, nextFile: null, unavailable: 0, recovered: 1, preserved: 0,
+      },
       created: 1,
       updated: 1,
       skipped: 1,
@@ -21,6 +25,7 @@ async function main() {
   const row = (await pool.query(`SELECT * FROM app_ingest_runs WHERE id=$1`, [id])).rows[0];
   assert.equal(row.ok, true);
   assert.equal(row.total, 3);
+  assert.equal(row.progress.confirmed, 1);
   assert.equal(row.created, 1);
   assert.equal(row.processed, 1);
   assert.equal(row.process_failed, 0);

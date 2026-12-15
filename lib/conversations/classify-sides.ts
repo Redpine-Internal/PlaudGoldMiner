@@ -3,7 +3,7 @@ import {
   needsClassification,
   SPEAKER_SIDES_VERSION,
   type StoredSpeakerSides,
-} from './speaker-sides-store';
+} from '@/lib/conversations/speaker-sides-store';
 
 /**
  * Classifica o lado dos falantes de uma conversa e grava no metadata.
@@ -27,7 +27,8 @@ export interface ClassifyDeps {
   /** Lê transcrição e metadata da conversa. */
   load: (meetingId: string) => Promise<{ transcription: string | null; metadata: unknown } | null>;
   /** Mescla o bloco em `meetings.metadata`. */
-  save: (meetingId: string, sides: StoredSpeakerSides) => Promise<void>;
+  save: (meetingId: string, sides: StoredSpeakerSides, transcription: string) => Promise<void>;
+  skip?: (meetingId: string, transcription: string) => Promise<void>;
   now?: () => Date;
 }
 
@@ -51,6 +52,7 @@ export async function classifyConversationSides(
   // de receber um palpite sobre um único bloco de texto.
   const speakers = parseSpeakers(row.transcription);
   if (speakers.length < 2) {
+    await deps.skip?.(meetingId, row.transcription);
     return { status: 'skipped', reason: 'sem-falantes' };
   }
 
@@ -65,6 +67,6 @@ export async function classifyConversationSides(
     classifiedAt: (deps.now?.() ?? new Date()).toISOString(),
   };
 
-  await deps.save(meetingId, stored);
+  await deps.save(meetingId, stored, row.transcription);
   return { status: 'classified', sides: stored.sides.length, indeterminateShare: share };
 }

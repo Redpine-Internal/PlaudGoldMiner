@@ -23,11 +23,6 @@ export const azure = createAzure({
 // The model id passed to `azure(...)` is the Azure *deployment* name.
 export const DEFAULT_MODEL = process.env.AZURE_OPENAI_DEPLOYMENT || 'gpt-5.6-terra';
 
-// Backwards-compatible alias: services call `anthropic(DEFAULT_MODEL)`.
-// It now resolves to the Azure provider. Kept as an alias to avoid touching
-// every call site; safe to rename to `azure` in the services later.
-export const anthropic = azure;
-
 // True when Azure OpenAI credentials are present. Services should gate on this
 // instead of ANTHROPIC_API_KEY.
 export function isAiConfigured(): boolean {

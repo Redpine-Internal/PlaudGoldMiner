@@ -21,9 +21,9 @@ vi.mock('../typesafe-client', () => ({
   isTypeSafeConfigured: () => tsOk,
 }));
 
-const { scanMarket, describeMarket, buildQuery } = await import('./market-scan');
+const { scanMarket, describeMarket } = await import('./market-scan');
 
-const tema = { name: 'Gestão de terceiros', rationale: 'qualificação de contratadas' };
+const tema = 'gestão de terceiros';
 
 const achou = (n = 5) => {
   searchWeb.mockResolvedValue({
@@ -84,10 +84,12 @@ describe('varredura de mercado', () => {
     expect(state.resultados_de_busca).toContain('oferece consultoria');
   });
 
-  it('usa o rationale para afinar a busca', () => {
-    // Sem ele, temas diferentes devolvem os mesmos fornecedores genéricos.
-    expect(buildQuery(tema)).toContain('qualificação de contratadas');
-    expect(buildQuery({ name: 'X', rationale: null })).not.toContain('undefined');
+  it('envia apenas o assunto público confirmado na pesquisa', async () => {
+    achou();
+    julgou(2, 0.1, 0.1);
+    await scanMarket(tema);
+    expect(searchWeb.mock.calls[0][0]).toBe('consultoria e treinamento em gestão de terceiros para empresas no Brasil');
+    expect(ask.mock.calls[0][0].tema).toBe(tema);
   });
 
   it('não julga quando a busca não achou nada', async () => {
@@ -133,23 +135,23 @@ describe('leitura para a tela', () => {
   it('separa mercado formado COM e SEM as grandes consultorias', () => {
     // É a distinção que decide: o mesmo nível de saturação significa disputa
     // cara ou espaço aberto, conforme quem já está lá.
-    expect(describeMarket(scan({ bigPlayers: 0.9 }))).toContain('já com grandes');
-    expect(describeMarket(scan({ bigPlayers: 0.1 }))).toContain('espaço para especialista');
+    expect(describeMarket(scan({ bigPlayers: 0.9 }))).toContain('grandes consultorias');
+    expect(describeMarket(scan({ bigPlayers: 0.1 }))).toContain('várias ofertas');
   });
 
   it('avisa quando a busca só achou conteúdo, sem concluir nada', () => {
     // Confundir "a busca não achou fornecedor" com "não existe fornecedor"
     // faria a tela recomendar um tema pelo motivo errado.
     const out = describeMarket(scan({ contentOnly: true, saturation: 0 }));
-    expect(out).toContain('verificar à mão');
+    expect(out).toContain('Confira as fontes');
     expect(out).not.toContain('oferta a construir');
   });
 
-  it('chama de oferta a construir só quando ninguém foi encontrado', () => {
-    expect(describeMarket(scan({ saturation: 0 }))).toContain('oferta a construir');
+  it('delimita a conclusão à busca realizada', () => {
+    expect(describeMarket(scan({ saturation: 0 }))).toBe('Nenhuma oferta encontrada nesta busca.');
   });
 
   it('marca mercado consolidado e disputado', () => {
-    expect(describeMarket(scan({ saturation: 3, bigPlayers: 0.9 }))).toContain('disputado');
+    expect(describeMarket(scan({ saturation: 3, bigPlayers: 0.9 }))).toContain('consolidada');
   });
 });

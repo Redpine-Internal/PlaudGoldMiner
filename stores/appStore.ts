@@ -13,8 +13,6 @@ export interface CloneChat {
 }
 
 interface AppState {
-  selectedConversationId: string | null;
-  setSelectedConversationId: (id: string | null) => void;
   selectedOpportunityId: string | null;
   setSelectedOpportunityId: (id: string | null) => void;
 
@@ -33,8 +31,6 @@ interface AppState {
 let _nextChatId = 2;
 
 export const useAppStore = create<AppState>((set) => ({
-  selectedConversationId: null,
-  setSelectedConversationId: (id) => set({ selectedConversationId: id }),
   selectedOpportunityId: null,
   setSelectedOpportunityId: (id) => set({ selectedOpportunityId: id }),
 

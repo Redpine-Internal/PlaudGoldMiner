@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useSWRConfig } from "swr";
 import {
   CONVERSATION_CLASSIFICATIONS,
   type ConversationType,
@@ -14,6 +15,7 @@ interface ConversationTypeSelectProps {
 }
 
 export function ConversationTypeSelect({ conversationId, value, onSaved, compact = false }: ConversationTypeSelectProps) {
+  const { mutate } = useSWRConfig();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -32,6 +34,12 @@ export function ConversationTypeSelect({ conversationId, value, onSaved, compact
         throw new Error(body?.error || "Não foi possível salvar a classificação.");
       }
       onSaved?.(nextType);
+      // Há favoritos antigos por ID externo e abas que usam o UUID.
+      if (compact) {
+        void mutate(key => typeof key === "string" &&
+          (/^\/api\/conversations\/[^/]+(?:\/opportunities)?$/.test(key) ||
+            key.startsWith("/api/plaud/files/")), undefined, { revalidate: true });
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Não foi possível salvar a classificação.");
     } finally {

@@ -49,24 +49,23 @@ async function readTokenSet(): Promise<TokenSet> {
     return cache;
   }
 
+  if (process.env.NODE_ENV === 'production') throw new PlaudAuthError('Plaud não configurado.');
   // Fallback (dev): tokens do MCP em ~/.plaud/tokens-mcp.json.
   try {
-    const raw = await readFile(TOKEN_FILE, 'utf8');
+    const raw = await readFile(/* turbopackIgnore: true */ TOKEN_FILE, 'utf8');
     cache = JSON.parse(raw) as TokenSet;
     return cache;
   } catch (e) {
-    throw new PlaudAuthError(
-      `Não foi possível ler os tokens do Plaud em ${TOKEN_FILE}. ` +
-        `Autentique o MCP do Plaud primeiro (a conta andreza.araujo@ehsbrasil.com).`,
-      e
-    );
+    throw new PlaudAuthError('Não foi possível ler a autorização local do Plaud.', e);
+
   }
 }
 
 async function saveTokenFile(next: TokenSet): Promise<void> {
   cache = next;
+  if (ENV_REFRESH_TOKEN || process.env.NODE_ENV === 'production') return;
   try {
-    await writeFile(TOKEN_FILE, JSON.stringify(next, null, 2), 'utf8');
+    await writeFile(TOKEN_FILE, JSON.stringify(next, null, 2), { encoding: 'utf8', mode: 0o600 });
   } catch {
     // Non-fatal: we still hold the fresh token in memory for this process.
   }
@@ -75,12 +74,12 @@ async function saveTokenFile(next: TokenSet): Promise<void> {
 async function refresh(refreshToken: string): Promise<TokenSet> {
   const res = await fetch(REFRESH_URL, {
     method: 'POST',
+    signal: AbortSignal.timeout(20_000),
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ refresh_token: refreshToken }),
   });
   if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new PlaudAuthError(`Falha ao renovar o token do Plaud (${res.status}). ${body.slice(0, 200)}`);
+    throw new PlaudAuthError(`Falha ao renovar o token do Plaud (${res.status}).`);
   }
   const data = (await res.json()) as {
     access_token: string;
@@ -137,7 +136,7 @@ export class PlaudAuthError extends Error {
 // Mensagem de 401 exposta ao cliente. Genérica DE PROPÓSITO: o `message` do
 // PlaudAuthError carrega o caminho do arquivo de token (~/.plaud/...) e o e-mail
 // da conta operadora — detalhes que não podem vazar para o cliente. O detalhe
-// real continua disponível no servidor (cada rota faz console.error do erro cru).
+// real fica restrito ao servidor. As rotas omitem o erro cru dos logs.
 // O `code` estável ('plaud_auth') é o que a UI usa para reagir.
 export const PLAUD_AUTH_CLIENT_MESSAGE =
   'Autenticação com o Plaud falhou. Reautentique o MCP do Plaud.';

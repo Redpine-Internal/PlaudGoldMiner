@@ -1,11 +1,12 @@
 import { listFiles, type PlaudFile } from '@/lib/plaud/client';
-import { normalizePlaudFileId } from '@/lib/plaud/ingest';
+import { normalizePlaudFileId } from '@/lib/conversations/identity';
 
 /** Um único recorte e uma única regra de identidade para sincronização e status. */
-export async function listInventory(maxPages?: number) {
+export async function listInventory(maxPages?: number, deadline = Infinity) {
   const files = new Map<string, PlaudFile>();
   let size = 50;
   for (let page = 1; !maxPages || page <= maxPages; page++) {
+    if (Date.now() >= deadline) throw new Error('Tempo insuficiente para conferir o inventário do Plaud.');
     const result = await listFiles(page, size);
     const effective = result.page_size ?? size;
     if ((result.page != null && result.page !== page) ||

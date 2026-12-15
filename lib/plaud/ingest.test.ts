@@ -115,6 +115,7 @@ describe('ingestão de gravações do Plaud', () => {
 
   it('mantém o placeholder e não chama IA quando o Plaud ainda não tem transcrição', async () => {
     const client = clientWith(async (sql) => {
+      if (sql.includes('s.summary_text')) return { rows: [{ id: 'meeting-1', transcription: '' }], rowCount: 1 };
       if (sql.includes('FROM meetings m')) return { rows: [], rowCount: 0 };
       if (sql.includes('INSERT INTO meetings')) return { rows: [{ id: 'meeting-1' }], rowCount: 1 };
       return { rows: [], rowCount: 0 };

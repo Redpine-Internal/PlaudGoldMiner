@@ -49,3 +49,7 @@ meetings_access.*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Identidade temporária do Google Cloud
+gha-creds-*.json
+**/gha-creds-*.json

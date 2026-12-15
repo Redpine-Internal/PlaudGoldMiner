@@ -37,18 +37,6 @@ export function StartProjectButton({
     setBusy(true);
     setError(null);
     try {
-      // Já existe projeto para esta ideia?
-      const params = new URLSearchParams({ sourceType, sourceId, limit: "1" });
-      const existingRes = await fetch(`/api/projects?${params.toString()}`);
-      if (existingRes.ok) {
-        const existing = await existingRes.json();
-        const found = existing?.data?.[0];
-        if (found?.id) {
-          router.push(`/projetos/${found.id}`);
-          return;
-        }
-      }
-      // Criar novo projeto.
       const createRes = await fetch("/api/projects", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -83,10 +71,10 @@ export function StartProjectButton({
         iconSpin={busy}
         onClick={handle}
         disabled={busy}
-        title="Criar um projeto a partir desta ideia"
-        style={{ width: 148, minWidth: 148, flexShrink: 0 }}
+        title="Abrir o projeto desta ideia ou criar um com o título e o tema"
+        style={{ maxWidth: "100%", flexShrink: 0 }}
       >
-        {busy ? "Criando..." : "Criar Projeto"}
+        {busy ? "Abrindo..." : "Abrir ou criar projeto"}
       </Button>
       {error ? (
         <span role="alert" style={{ font: "400 12px/16px var(--font-sans)", color: "var(--accent-error)" }}>

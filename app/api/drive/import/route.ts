@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { auth } from '@/lib/auth/config';
+import { driveAccessToken } from '@/lib/auth/config';
 import { getDriveFileContent } from '@/lib/drive/client';
 import { db } from '@/lib/db';
 import { conversations } from '@/lib/db/schema';
@@ -15,9 +15,10 @@ const importSchema = z.object({
 
 export async function POST(request: NextRequest) {
   try {
-    const session = await auth();
+    const token = await driveAccessToken();
+    if (token === null) return NextResponse.json({ error: 'Google Drive não configurado.' }, { status: 503 });
 
-    if (!session?.accessToken) {
+    if (!token) {
       return NextResponse.json(
         { error: 'Not authenticated with Google' },
         { status: 401 }
@@ -29,7 +30,7 @@ export async function POST(request: NextRequest) {
 
     // Get file content from Drive
     const content = await getDriveFileContent(
-      session.accessToken,
+      token,
       validated.fileId,
       validated.mimeType
     );
@@ -75,7 +76,7 @@ export async function POST(request: NextRequest) {
       { status: 201 }
     );
   } catch (error) {
-    console.error('Error importing from Drive:', error);
+    console.error('Error importing from Drive');
 
     if (error instanceof z.ZodError) {
       return NextResponse.json(

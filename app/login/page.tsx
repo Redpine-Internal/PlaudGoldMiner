@@ -1,12 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import styles from "./login-page.module.css";
 
 export default function LoginPage() {
-  const router = useRouter();
+
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -41,8 +40,7 @@ export default function LoginPage() {
         setError("E-mail ou senha inválidos.");
         return;
       }
-      router.replace("/");
-      router.refresh();
+      window.location.replace("/");
     } catch {
       setError("Não foi possível entrar. Tente novamente.");
     } finally {

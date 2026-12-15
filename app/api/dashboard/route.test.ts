@@ -58,7 +58,7 @@ describe('GET /api/dashboard', () => {
       },
       {
         rows: [{
-          id: 'plaud-file-1',
+          id: '123e4567-e89b-42d3-a456-426614174000',
           title: 'Definição de indicadores',
           date: '2026-09-02',
         }],
@@ -73,7 +73,7 @@ describe('GET /api/dashboard', () => {
           conversations: 14,
         }],
       },
-      { rows: [{ total: 42, mapped: 20, updated_at: '2026-09-01T12:00:00.000Z' }] },
+      { rows: [{ total: 42, mapped: 20, archived: 7, updated_at: '2026-09-01T12:00:00.000Z' }] },
       { rows: [] },
       { rows: [{ name: '   ' }] },
       {
@@ -110,7 +110,7 @@ describe('GET /api/dashboard', () => {
       '3 conteúdos sugeridos aguardam revisão.'
     );
     expect(body.data.recentConversations[0]).toEqual({
-      id: 'plaud-file-1',
+      id: '123e4567-e89b-42d3-a456-426614174000',
       title: 'Definição de indicadores',
       date: '2026-09-02',
     });
@@ -125,7 +125,8 @@ describe('GET /api/dashboard', () => {
     expect(body.data.themeCoverage).toEqual({
       total: 42,
       mapped: 20,
-      ungrouped: 22,
+      ungrouped: 15,
+      archived: 7,
       percent: 48,
       updatedAt: '2026-09-01T12:00:00.000Z',
     });
@@ -137,13 +138,22 @@ describe('GET /api/dashboard', () => {
     expect(calls[1].sql).toContain("status IS DISTINCT FROM 'descartada'");
     expect(calls[4].sql).toContain("status = 'sugerido'");
     expect(calls[5].sql).toContain("BETWEEN current_date - interval '6 days' AND current_date");
-    expect(calls[6].sql).toContain("COALESCE(NULLIF(source_file_id, ''), id::text) AS id");
+    expect(calls[6].sql).toContain("id::text AS id");
+    expect(calls[6].sql).not.toContain("source_file_id");
     expect(calls[6].sql).toContain("status = 'processado'");
     expect(calls[8].sql).toContain('FROM app_business_themes');
     expect(calls[9].sql).toContain('FROM active_opportunities');
+    expect(calls[8].sql).toContain("t.status <> 'arquivado'");
+    expect(calls[8].sql).toContain("(status = 'priorizado') DESC, weight DESC");
+    expect(calls[9].sql).toContain("t.status = 'arquivado'");
     expect(calls[10].sql).toContain("WHERE status = 'ativo'");
     expect(calls[15].sql).toContain('INNER JOIN app_opportunities');
     expect(calls[15].sql).toContain('INNER JOIN conversations');
+    expect(calls[15].sql).toContain("o.status IS DISTINCT FROM 'descartada'");
+    expect(calls[15].sql).toContain("c.status = 'processado'");
+    expect(calls[15].sql).toContain("c.type IN");
+    expect(calls[15].sql).not.toContain('eligible_source');
+    expect(calls[14].sql).toContain('eligible_source');
     expect(calls.filter((call) => call.sql.includes('FROM app_projects'))).toHaveLength(1);
   });
 });

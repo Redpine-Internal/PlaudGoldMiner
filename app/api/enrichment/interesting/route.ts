@@ -27,13 +27,13 @@ interface InterestingRow {
  * ideia de origem (SELECT de leitura — permitido). LEFT JOIN por tipo: cada
  * enrichment casa com no máximo uma das duas tabelas, pelo source_id.
  */
-export async function GET() {
+export async function GET(request: Request) {
+  const keysOnly = new URL(request.url).searchParams.get('fields') === 'keys';
   try {
     const { rows } = await pool.query<InterestingRow>(
       `SELECT
-         e.id            AS "enrichmentId",
-         e.source_type   AS "sourceType",
-         e.source_id     AS "sourceId",
+         e.source_type AS "sourceType", e.source_id AS "sourceId"
+         ${keysOnly ? '' : `, e.id AS "enrichmentId",
          e.notes         AS "notes",
          e.text_override AS "textOverride",
          e.updated_at    AS "updatedAt",
@@ -44,14 +44,14 @@ export async function GET() {
          c.outline       AS "outline",
          c.platform      AS "platform",
          c.subtype       AS "subtype",
-         c.status        AS "status"
+         c.status        AS "status"`}
        FROM app_idea_enrichment e
        LEFT JOIN app_opportunities o ON e.source_type = 'opportunity' AND o.id = e.source_id
        LEFT JOIN app_contents c ON e.source_type = 'content' AND c.id = e.source_id
-       LEFT JOIN (
+       ${keysOnly ? '' : `LEFT JOIN (
          SELECT enrichment_id, COUNT(*) AS n
-         FROM app_idea_enrichment_reference GROUP BY enrichment_id
-       ) rc ON rc.enrichment_id = e.id
+         FROM app_idea_enrichment_reference WHERE storage_state = 'ready' GROUP BY enrichment_id
+       ) rc ON rc.enrichment_id = e.id`}
        WHERE e.interesting = true
          AND (
            e.source_type = 'insight'
@@ -69,8 +69,8 @@ export async function GET() {
        ORDER BY e.updated_at DESC`
     );
     return NextResponse.json({ data: rows });
-  } catch (error) {
-    console.error('Error listing interesting:', error);
+  } catch {
+    console.error('Falha ao listar assuntos de interesse');
     return NextResponse.json({ error: 'Failed to list interesting' }, { status: 500 });
   }
 }

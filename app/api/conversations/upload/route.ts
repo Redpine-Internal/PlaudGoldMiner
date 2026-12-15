@@ -101,8 +101,8 @@ export async function POST(request: NextRequest) {
       .limit(1);
 
     return Response.json({ data: created }, { status: 201 });
-  } catch (error) {
-    console.error('[API] POST /api/conversations/upload error:', error);
+  } catch {
+    console.error('[API] POST /api/conversations/upload error:');
     return Response.json(
       { error: 'Internal server error' },
       { status: 500 }

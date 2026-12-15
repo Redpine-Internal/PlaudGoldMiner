@@ -17,27 +17,23 @@ function client(): SupabaseClient {
   return cached;
 }
 
-export interface SignedUpload {
-  path: string;
-  signedUrl: string;
-  token: string;
-  publicUrl: string;
+/** Os objetos nunca ficam acessíveis por URL pública, mesmo em caso de erro de configuração. */
+export async function uploadImage(path: string, file: File) {
+  const storage = client().storage;
+  const bucket = await storage.getBucket(BUCKET);
+  if (bucket.error || bucket.data?.public !== false) throw new Error('O bucket de imagens precisa ser privado.');
+  const { error } = await storage.from(BUCKET).upload(path, await file.arrayBuffer(),
+    { contentType: file.type, upsert: false, cacheControl: '0' });
+  if (error) throw new Error('Falha ao enviar imagem.');
 }
 
-/** Cria uma URL assinada de upload para um caminho e devolve também a URL pública. */
-export async function createSignedUpload(path: string): Promise<SignedUpload> {
-  const s = client();
-  const { data, error } = await s.storage.from(BUCKET).createSignedUploadUrl(path);
-  if (error || !data) {
-    throw new Error(`Falha ao criar signed upload URL: ${error?.message}`);
-  }
-  const { data: pub } = s.storage.from(BUCKET).getPublicUrl(path);
-  return { path: data.path, signedUrl: data.signedUrl, token: data.token, publicUrl: pub.publicUrl };
+export async function signedImage(path: string) {
+  const { data, error } = await client().storage.from(BUCKET).createSignedUrl(path, 60);
+  if (error || !data?.signedUrl) throw new Error('Imagem indisponível.');
+  return data.signedUrl;
 }
 
-/** Remove um objeto do bucket (best-effort). */
-export async function removeObject(path: string): Promise<void> {
-  const s = client();
-  const { error } = await s.storage.from(BUCKET).remove([path]);
-  if (error) throw new Error(`Falha ao remover objeto: ${error.message}`);
+export async function removeObject(path: string) {
+  const { error } = await client().storage.from(BUCKET).remove([path]);
+  if (error) throw new Error('Falha ao remover imagem.');
 }

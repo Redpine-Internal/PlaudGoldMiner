@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
-import { conversations, opportunities, contents, contentSources } from '@/lib/db/schema';
-import { and, desc, eq, gte, inArray, lte, type SQL } from 'drizzle-orm';
+import { conversations, opportunities, opportunitySources, contents, contentSources } from '@/lib/db/schema';
+import { and, desc, eq, gte, inArray, lte, or, sql, type SQL } from 'drizzle-orm';
 import { generateContentSuggestions } from '@/lib/ai/services/content-suggestion-generator';
+import { lockConversations, MiningConflict } from '@/lib/ai/mining-run';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import { MINING_ELIGIBLE_CONVERSATION_TYPES } from '@/lib/conversations/classification';
@@ -31,10 +32,11 @@ export async function POST(request: NextRequest) {
     if (to) filters.push(lte(conversations.date, new Date(`${to}T23:59:59Z`)));
 
     const processed = await db
-      .select()
+      .select({ id: conversations.id, title: conversations.title, type: conversations.type,
+        summary: conversations.summary, topics: conversations.topics, eligible: sql<number>`count(*) OVER ()::int` })
       .from(conversations)
       .where(and(...filters))
-      .orderBy(desc(conversations.date))
+      .orderBy(desc(conversations.date), conversations.id)
       .limit(20);
 
     if (processed.length < 2) {
@@ -44,29 +46,29 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Attach each conversation's opportunities (the raw material for content
-    // themes). Problems aren't persisted as a table, but each opportunity's
-    // `pain` already captures the underlying dor, so it doubles as the problem
-    // signal here.
-    const enriched = await Promise.all(
-      processed.map(async (conv) => {
-        const opps = await db
-          .select()
-          .from(opportunities)
-          .where(eq(opportunities.conversationId, conv.id));
-        return {
-          id: conv.id,
-          title: conv.title,
-          summary: conv.summary,
-          topics: conv.topics ? JSON.parse(conv.topics) : [],
-          opportunities: opps.map((o) => ({ title: o.title, pain: o.pain })),
-          // Derive problem signals from opportunity pains (no separate table).
-          problems: opps
-            .filter((o) => o.pain)
-            .map((o) => ({ description: o.pain, severity: o.score >= 70 ? 'alta' : 'media' })),
-        };
-      })
-    );
+    const ids = processed.map(c => c.id);
+    const links = await db.select({
+      id: opportunities.id, title: opportunities.title, pain: opportunities.pain, score: opportunities.score,
+      primary: opportunities.conversationId, secondary: opportunitySources.conversationId,
+    }).from(opportunities)
+      .leftJoin(opportunitySources, eq(opportunitySources.opportunityId, opportunities.id))
+      .where(or(inArray(opportunities.conversationId, ids), inArray(opportunitySources.conversationId, ids)));
+    const enriched = processed.map(conv => {
+      const opps = [...new Map(links.filter(l => l.primary === conv.id || l.secondary === conv.id)
+        .map(l => [l.id, l])).values()];
+      let topics: string[] = [];
+      try {
+        const value: unknown = JSON.parse(conv.topics || '[]');
+        if (Array.isArray(value)) topics = value.filter(t => typeof t === 'string');
+      } catch { /* Tópicos legados podem estar em texto livre. */ }
+      return {
+        id: conv.id, title: conv.title, summary: conv.summary, topics,
+        opportunities: opps.map(o => ({ title: o.title, pain: o.pain })),
+        problems: opps.filter(o => o.pain).map(o => ({
+          description: o.pain, severity: o.score >= 70 ? 'alta' : 'media',
+        })),
+      };
+    });
 
     const result = await generateContentSuggestions(enriched);
 
@@ -78,49 +80,49 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const validIds = new Set(processed.map((c) => c.id));
-    const saved = [];
+    const saved = await db.transaction(async tx => {
+      const current = await lockConversations(tx, ids);
+      if (current.some(row => {
+        const input = processed.find(c => c.id === row.id);
+        return row.status !== 'processado' || !input || input.type !== row.type ||
+          input.title !== row.title || input.summary !== row.summary || input.topics !== row.topics;
+      })) throw new MiningConflict('As conversas mudaram. Repita a geração de pautas.');
 
-    for (const s of result.data.suggestions) {
-      const contentId = randomUUID();
-      const [created] = await db
-        .insert(contents)
-        .values({
-          id: contentId,
-          title: s.title,
-          platform: s.platform,
-          subtype: s.subtype?.trim() || null,
-          theme: s.theme,
-          // Store the outline (+ angle) as structured JSON, as the schema intends.
-          outline: JSON.stringify({ angle: s.angle, points: s.outline }),
-          mentionCount: Math.max(1, s.mentionCount),
-          relevanceScore: s.relevanceScore,
+      const rows = [];
+      for (const suggestion of result.data.suggestions) {
+        const sources = new Map<string, string>();
+        for (const ref of suggestion.sourceExcerpts) {
+          const id = ref.conversationId.trim().toLowerCase();
+          if (ids.includes(id) && ref.excerpt.trim() && !sources.has(id)) sources.set(id, ref.excerpt.trim());
+        }
+        if (!sources.size) continue;
+        const contentId = randomUUID();
+        const [created] = await tx.insert(contents).values({
+          id: contentId, title: suggestion.title, platform: suggestion.platform,
+          subtype: suggestion.subtype?.trim() || null, theme: suggestion.theme,
+          outline: JSON.stringify({ angle: suggestion.angle, points: suggestion.outline }),
+          mentionCount: sources.size, relevanceScore: suggestion.relevanceScore, relevanceScale: 100,
           status: 'sugerido',
-        })
-        .returning();
-
-      // Persist source excerpts for traceability (skip refs to unknown convs).
-      for (const src of s.sourceExcerpts) {
-        if (!validIds.has(src.conversationId)) continue;
-        await db.insert(contentSources).values({
-          id: randomUUID(),
-          contentId,
-          conversationId: src.conversationId,
-          excerpt: src.excerpt,
-        });
+        }).returning();
+        const linked = await tx.insert(contentSources).values([...sources].map(([conversationId, excerpt]) =>
+          ({ id: randomUUID(), contentId, conversationId, excerpt }))).returning({ id: contentSources.id });
+        if (linked.length !== sources.size) throw new Error('Referências incompletas');
+        rows.push(created);
       }
-      saved.push(created);
-    }
+      return rows;
+    });
 
     return NextResponse.json({
       data: saved,
       summary: {
         suggestions: saved.length,
-        conversationsAnalyzed: enriched.length,
+        rejected: result.data.suggestions.length - saved.length,
+        conversationsAnalyzed: enriched.length, eligible: processed[0].eligible,
       },
     });
   } catch (error) {
-    console.error('Error generating content suggestions:', error);
+    if (error instanceof MiningConflict) return NextResponse.json({ error: error.message }, { status: 409 });
+    console.error('[contents] Falha na geração de pautas');
     return NextResponse.json({ error: 'Failed to generate content suggestions' }, { status: 500 });
   }
 }

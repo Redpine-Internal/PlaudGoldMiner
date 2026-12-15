@@ -1,6 +1,6 @@
 import { generateObject } from 'ai';
 import {
-  anthropic,
+  azure,
   DEFAULT_MODEL,
   RETRY_CONFIG,
   getRetryDelay,
@@ -69,7 +69,7 @@ export async function generateContentSuggestions(
   while (true) {
     try {
       const { object } = await generateObject({
-        model: anthropic(DEFAULT_MODEL),
+        model: azure(DEFAULT_MODEL),
         schema: contentSuggestionsSchema,
         system: CONTENT_SUGGESTIONS_SYSTEM_PROMPT,
         prompt: createContentSuggestionsPrompt(conversations, maxSuggestions),
@@ -80,7 +80,7 @@ export async function generateContentSuggestions(
       return { success: true, data: object };
     } catch (error) {
       lastError = error;
-      console.error(`[AI] Content suggestion attempt ${attempt + 1}/${maxRetries + 1} failed:`, error);
+      console.error(`[AI] Content suggestion attempt ${attempt + 1}/${maxRetries + 1} failed`);
 
       if (isRateLimitError(error)) {
         if (rateLimitWaits >= RETRY_CONFIG.maxRateLimitWaits) {

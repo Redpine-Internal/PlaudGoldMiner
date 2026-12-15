@@ -1,4 +1,3 @@
-import dotenv from 'dotenv';
 import pg from 'pg';
 
 // Somente a estrutura do acervo é espelhada. Nunca apontar testes de escrita
@@ -6,7 +5,13 @@ import pg from 'pg';
 export const QA_DATABASE_URL = 'postgresql://pgm_qa@127.0.0.1:55432/pgm_qa?sslmode=disable';
 
 export async function configureQaEnvironment() {
-  dotenv.config({ quiet: true });
+  for (const key of Object.keys(process.env)) {
+    if (/^(?:AZURE_OPENAI_|EXA_|TYPESAFE_|SUPABASE_|GOOGLE_|AUTH_SECRET|N8N_|PLAUD_|NEXT_PUBLIC_SUPABASE_)/.test(key)) {
+      process.env[key] = '';
+    }
+  }
+  process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://demo.invalid';
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'qa-only';
   process.env.MEETINGS_DATABASE_URL = QA_DATABASE_URL;
   process.env.DATABASE_URL = QA_DATABASE_URL;
   process.env.PLAUD_API_BASE = 'http://127.0.0.1:1';
@@ -15,8 +20,7 @@ export async function configureQaEnvironment() {
   process.env.PLAUD_TOKEN_FILE = '/private/tmp/pgm-qa-no-real-plaud-token.json';
   process.env.N8N_BASE_URL = 'http://127.0.0.1:1';
   process.env.N8N_WEBHOOK_SECRET = '';
-  // Sem escrita no Storage real nesta fase. A autenticação Supabase e a IA
-  // continuam reais, mas dados de negócio são exclusivamente os do PostgreSQL local.
+  // Sem credenciais dos provedores no processo de QA.
   process.env.SUPABASE_URL_SISTEMA = '';
   process.env.SUPABASE_SERVICE_ROLE_KEY_SISTEMA = '';
   process.env.AUTH_URL = 'http://localhost:3100';

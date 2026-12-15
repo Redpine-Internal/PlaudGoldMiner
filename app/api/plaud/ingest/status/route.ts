@@ -16,9 +16,9 @@ export async function GET() {
     // IDs já no banco.
     const dbRes = await pool.query<{ pf: string; has_transcription: boolean }>(
       `SELECT metadata->>'plaud_file_id' AS pf,
-              NULLIF(btrim(transcription), '') IS NOT NULL AS has_transcription
+              transcription ~ '[^[:space:]]' AS has_transcription
          FROM meetings
-        WHERE metadata->>'plaud_file_id' IS NOT NULL`
+        WHERE source IN ('plaud','plaud-mcp') AND metadata->>'plaud_file_id' IS NOT NULL`
     );
     const dbIds = new Set(dbRes.rows.map((r) => normalizePlaudFileId(r.pf)));
     const missing = [...plaudIds].filter(([id]) => !dbIds.has(id)).map(([, file]) => file.id);
@@ -29,7 +29,7 @@ export async function GET() {
 
     const runs = await pool.query(
       `SELECT id, trigger, started_at, finished_at, ok, total, created, updated, skipped,
-              processed, process_failed, jsonb_array_length(errors) AS error_count, error_message
+              processed, process_failed, progress, jsonb_array_length(errors) AS error_count, error_message
          FROM app_ingest_runs ORDER BY started_at DESC LIMIT 10`
     );
 
@@ -46,10 +46,10 @@ export async function GET() {
     });
   } catch (error) {
     if (error instanceof PlaudAuthError) {
-      console.error('[API] GET /api/plaud/ingest/status auth error:', error);
+      console.error('[API] GET /api/plaud/ingest/status auth error');
       return Response.json({ error: PLAUD_AUTH_CLIENT_MESSAGE, code: 'plaud_auth' }, { status: 401 });
     }
-    console.error('[API] GET /api/plaud/ingest/status error:', error);
+    console.error('[API] GET /api/plaud/ingest/status error');
     return Response.json({ error: 'Internal server error' }, { status: 500 });
   }
 }

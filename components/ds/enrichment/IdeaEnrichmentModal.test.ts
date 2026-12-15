@@ -99,6 +99,7 @@ describe('Enrichment dialog lifecycle', () => {
     let finish!: () => void;
     mocks.flush.mockReturnValue(new Promise<void>((resolve) => { finish = resolve; }));
     const output = renderEditor();
+    expect(output).toContain('aria-label="Adicionar imagem"');
     expect(output).toContain('role="dialog"');
     expect(output).toContain('aria-modal="true"');
     expect(output).toContain('aria-labelledby="enrichment-dialog-title"');
@@ -127,14 +128,19 @@ describe('Enrichment dialog lifecycle', () => {
     mocks.flush.mockImplementation(async () => { events.push('saved'); });
     mocks.close.mockImplementation(() => events.push('closed'));
     mocks.push.mockImplementation(() => events.push('navigated'));
-    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({ data: exists ? [{ id: 'project-a' }] : [] }));
-    if (!exists) fetchMock.mockResolvedValueOnce(Response.json({ data: { id: 'project-a' } }));
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json(
+      { data: { id: 'project-a' }, existing: exists }, { status: exists ? 200 : 201 },
+    ));
     vi.stubGlobal('fetch', fetchMock);
     renderEditor();
     const create = mocks.buttons.find((button) => button.icon === 'layout-dashboard');
     await create?.onClick?.();
     expect(events).toEqual(['saved', 'closed', 'navigated']);
     expect(mocks.push).toHaveBeenCalledWith('/projetos/project-a');
-    expect(fetchMock).toHaveBeenCalledTimes(exists ? 1 : 2);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/projects');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      title: 'Ideia', description: 'Texto', sourceType: 'content', sourceId: 'content-a',
+    });
   });
 });

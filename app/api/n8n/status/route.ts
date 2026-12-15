@@ -12,8 +12,8 @@ export async function GET() {
       if (auth.error) health.error = health.error ?? auth.error;
     }
     return NextResponse.json({ data: health });
-  } catch (error) {
-    console.error('Error pinging n8n:', error);
+  } catch {
+    console.error('Error pinging n8n:');
     return NextResponse.json({ error: 'Failed to reach n8n' }, { status: 500 });
   }
 }

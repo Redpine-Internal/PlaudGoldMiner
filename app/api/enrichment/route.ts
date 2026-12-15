@@ -1,19 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { pool } from '@/lib/db';
-import {
-  contentIsEligibleSql,
-  opportunityHasEligibleSourceSql,
-} from '@/lib/conversations/classification';
-
-const SOURCE_TYPES = ['opportunity', 'insight', 'content'] as const;
-type SourceType = (typeof SOURCE_TYPES)[number];
-
-function isSourceType(v: unknown): v is SourceType {
-  return typeof v === 'string' && (SOURCE_TYPES as readonly string[]).includes(v);
-}
+import { isSourceType, sourceIsEligible } from '@/app/api/enrichment/source';
 
 const FIELDS = `id, source_type AS "sourceType", source_id AS "sourceId",
-  interesting, notes, text_override AS "textOverride",
+  interesting, notes, edit_version AS "version", text_override AS "textOverride",
   created_at AS "createdAt", updated_at AS "updatedAt"`;
 
 interface EnrichmentRow {
@@ -32,27 +22,8 @@ interface ReferenceRow {
   kind: string;
   title: string | null;
   url: string;
-  storagePath: string | null;
+  state: string;
   createdAt: string;
-}
-
-async function sourceIsEligible(sourceType: SourceType, sourceId: string): Promise<boolean> {
-  if (sourceType === 'insight') return true;
-
-  const table = sourceType === 'opportunity' ? 'app_opportunities' : 'app_contents';
-  const alias = sourceType === 'opportunity' ? 'o' : 'c';
-  const eligibility = sourceType === 'opportunity'
-    ? opportunityHasEligibleSourceSql(alias)
-    : contentIsEligibleSql(alias);
-  const result = await pool.query<{ eligible: boolean }>(
-    `SELECT EXISTS (
-       SELECT 1 FROM ${table} ${alias}
-        WHERE ${alias}.id::text = $1
-          AND ${eligibility}
-     ) AS eligible`,
-    [sourceId]
-  );
-  return result.rows[0]?.eligible === true;
 }
 
 export async function GET(request: NextRequest) {
@@ -64,6 +35,9 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'sourceType e sourceId são obrigatórios' }, { status: 400 });
     }
     if (!(await sourceIsEligible(sourceType, sourceId))) {
+      if (sp.get('editing') === 'true') {
+        return NextResponse.json({ error: 'Esta origem saiu da mineração.' }, { status: 409 });
+      }
       return NextResponse.json({ data: null });
     }
     const enrich = await pool.query<EnrichmentRow>(
@@ -75,13 +49,15 @@ export async function GET(request: NextRequest) {
     }
     const row = enrich.rows[0];
     const refs = await pool.query<ReferenceRow>(
-      `SELECT id, kind, title, url, storage_path AS "storagePath", created_at AS "createdAt"
+      `SELECT id, kind, title,
+              CASE WHEN kind = 'image' THEN '/api/enrichment/reference?id=' || id::text ELSE url END AS url,
+              storage_state AS state, created_at AS "createdAt"
        FROM app_idea_enrichment_reference WHERE enrichment_id = $1 ORDER BY created_at ASC`,
       [row.id]
     );
     return NextResponse.json({ data: { ...row, references: refs.rows } });
-  } catch (error) {
-    console.error('Error reading enrichment:', error);
+  } catch {
+    console.error('Falha de leitura do enriquecimento');
     return NextResponse.json({ error: 'Failed to read enrichment' }, { status: 500 });
   }
 }
@@ -99,14 +75,23 @@ export async function PUT(request: NextRequest) {
         { status: 409 }
       );
     }
+    if (sourceType === 'content' && textOverride !== undefined) {
+      return NextResponse.json({ error: 'Salve o texto no editor de conteúdo.' }, { status: 409 });
+    }
+    const editing = typeof notes === 'string' || typeof textOverride === 'string';
+    if (editing && (!Number.isSafeInteger(body.expectedVersion) || body.expectedVersion < 0)) {
+      return NextResponse.json({ error: 'Atualize a ideia antes de editar.' }, { status: 428 });
+    }
     const result = await pool.query<EnrichmentRow>(
-      `INSERT INTO app_idea_enrichment (id, source_type, source_id, interesting, notes, text_override)
-       VALUES ($1, $2, $3, COALESCE($4, false), $5, $6)
+      `INSERT INTO app_idea_enrichment (id, source_type, source_id, interesting, notes, text_override, edit_version)
+       VALUES ($1, $2, $3, COALESCE($4, false), $5, $6, CASE WHEN $7 THEN 1 ELSE 0 END)
        ON CONFLICT (source_type, source_id) DO UPDATE SET
          interesting = COALESCE($4, app_idea_enrichment.interesting),
          notes = COALESCE($5, app_idea_enrichment.notes),
          text_override = COALESCE($6, app_idea_enrichment.text_override),
+         edit_version = app_idea_enrichment.edit_version + CASE WHEN $7 THEN 1 ELSE 0 END,
          updated_at = now()
+       WHERE NOT $7 OR app_idea_enrichment.edit_version=$8
        RETURNING ${FIELDS}`,
       [
         crypto.randomUUID(),
@@ -115,11 +100,15 @@ export async function PUT(request: NextRequest) {
         typeof interesting === 'boolean' ? interesting : null,
         typeof notes === 'string' ? notes : null,
         typeof textOverride === 'string' ? textOverride : null,
+        editing, editing ? body.expectedVersion : null,
       ]
     );
+    if (!result.rows.length) return NextResponse.json({
+      error: 'Outra edição já foi salva. Copie seu texto e reabra a ideia para comparar.',
+    }, { status: 409 });
     return NextResponse.json({ data: result.rows[0] });
-  } catch (error) {
-    console.error('Error upserting enrichment:', error);
+  } catch {
+    console.error('Falha ao salvar enriquecimento');
     return NextResponse.json({ error: 'Failed to save enrichment' }, { status: 500 });
   }
 }

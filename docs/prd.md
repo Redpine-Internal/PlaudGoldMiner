@@ -1,5 +1,8 @@
 # EHS Insights - Product Requirements Document
 
+> **Registro histórico de setembro de 2026.** Para a configuração atual, consulte o
+> [guia de execução](../README.md). O Clone usa Azure OpenAI desde a revisão do provedor.
+
 **Author:** Wesley
 **Date:** 2025-11-28
 **Version:** 1.3 (atualizado 2026-09-21 — TypeSafe, Exa, temas permanentes)

@@ -37,8 +37,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       [crypto.randomUUID(), projectId, body.columnId.trim(), body.title.trim(), body.detail ?? null, body.kind ?? 'manual']
     );
     return NextResponse.json({ data: toTask(result.rows[0]) }, { status: 201 });
-  } catch (error) {
-    console.error('Error creating project task:', error);
+  } catch {
+    console.error('Error creating project task:');
     return NextResponse.json({ error: 'Failed to create project task' }, { status: 500 });
   }
 }

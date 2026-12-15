@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { generateText } from 'ai';
 import { pool } from '@/lib/db';
-import { anthropic, DEFAULT_MODEL, isAiConfigured, isRateLimitError } from '@/lib/ai/client';
+import { azure, DEFAULT_MODEL, isAiConfigured, isRateLimitError } from '@/lib/ai/client';
 import {
   OPPORTUNITY_IDEA_SYSTEM_PROMPT,
   createIdeaPrompt,
@@ -63,7 +63,7 @@ export async function POST(request: NextRequest) {
     let problema: ReturnType<typeof detectarTextoCorrompido> = null;
     for (let tentativa = 1; tentativa <= 2; tentativa++) {
       const { text } = await generateText({
-        model: anthropic(DEFAULT_MODEL),
+        model: azure(DEFAULT_MODEL),
         system: OPPORTUNITY_IDEA_SYSTEM_PROMPT,
         prompt,
         maxRetries: 1,
@@ -75,7 +75,7 @@ export async function POST(request: NextRequest) {
       if (!problema) break;
 
       console.warn(
-        `[idea] texto corrompido na tentativa ${tentativa} (${problema.motivo}): …${problema.trecho}…`
+        `[idea] texto corrompido na tentativa ${tentativa} (${problema.motivo})`
       );
       idea = '';
     }
@@ -108,7 +108,7 @@ export async function POST(request: NextRequest) {
         { status: 429 }
       );
     }
-    console.error('Error generating opportunity idea:', error);
+    console.error('Error generating opportunity idea:');
     return NextResponse.json({ error: 'Falha ao gerar a ideia.' }, { status: 500 });
   }
 }

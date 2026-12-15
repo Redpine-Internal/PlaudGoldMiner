@@ -1,5 +1,6 @@
+import { buildQuery, marketSummary, publicMarketSources, type MarketTerm } from '@/lib/business-themes/market';
 import { searchWeb, isExaConfigured } from '@/lib/research/exa-client';
-import { ask, isTypeSafeConfigured, type AnyQuestion, type ScoreAnswer } from '../typesafe-client';
+import { ask, isTypeSafeConfigured, type AnyQuestion, type ScoreAnswer } from '@/lib/ai/typesafe-client';
 
 /**
  * Descobre se o mercado brasileiro já atende um tema — e quem o atende.
@@ -16,15 +17,8 @@ import { ask, isTypeSafeConfigured, type AnyQuestion, type ScoreAnswer } from '.
  *      que se observa nos resultados, não o que se supõe do mercado.
  */
 
-export interface MarketScanInput {
-  /** Nome do tema, como aparece na tela. */
-  name: string;
-  /** O que une os negócios do tema — afina a busca. */
-  rationale: string | null;
-}
-
 export interface MarketScan {
-  /** 0 a 3: de "ninguém oferece" a "mercado consolidado". */
+  /** 0 a 3: de "sem oferta na amostra" a "mercado consolidado". */
   saturation: number;
   /** Concentração da distribuição. Baixa = os resultados não deixam claro. */
   confidence: number;
@@ -57,16 +51,8 @@ const SATURATION_LEVELS = [
 /** Acima disto, os resultados são conteúdo sobre o tema, não ofertas comerciais. */
 const CONTENT_ONLY_THRESHOLD = 0.5;
 
-/** Monta a consulta de busca a partir do tema. */
-export function buildQuery(input: MarketScanInput): string {
-  const base = `consultoria e treinamento em ${input.name} para empresas no Brasil`;
-  // O rationale traz o vocabulário específico do tema; sem ele a busca fica
-  // genérica demais e devolve os mesmos players para temas diferentes.
-  return input.rationale ? `${base} — ${input.rationale.slice(0, 160)}` : base;
-}
-
 export async function scanMarket(
-  input: MarketScanInput,
+  term: MarketTerm,
   opts: { signal?: AbortSignal } = {}
 ): Promise<MarketScanResult> {
   if (!isExaConfigured()) {
@@ -79,15 +65,16 @@ export async function scanMarket(
     };
   }
 
-  const found = await searchWeb(buildQuery(input), { numResults: 8, signal: opts.signal });
+  const found = await searchWeb(buildQuery(term), { numResults: 8, signal: opts.signal });
   if (!found.success) return { success: false, error: found.error };
-  if (!found.hits.length) {
-    return { success: false, error: { code: 'NO_RESULTS', message: 'A busca não devolveu nada.' } };
+  const sources = publicMarketSources(found.hits);
+  if (!sources.length) {
+    return { success: false, error: { code: 'NO_RESULTS', message: 'A busca não retornou fontes verificáveis. A leitura anterior foi mantida.' } };
   }
 
   // Cada resultado ganha um id: o julgamento fala dos resultados como conjunto,
   // e o operador confere nos links que acompanham a resposta.
-  const resultados = found.hits
+  const resultados = found.hits.slice(0, 8).filter(hit => publicMarketSources([hit]).length)
     .map((h, i) => `F${i + 1}| ${h.title}\n    ${h.text.slice(0, 300)}`)
     .join('\n');
 
@@ -121,7 +108,7 @@ export async function scanMarket(
   };
 
   const judged = await ask(
-    { tema: input.name, resultados_de_busca: resultados },
+    { tema: term, resultados_de_busca: resultados },
     questions,
     { signal: opts.signal }
   );
@@ -138,33 +125,12 @@ export async function scanMarket(
       confidence: saturacao.confidence,
       bigPlayers: grandes,
       contentOnly: soConteudo > CONTENT_ONLY_THRESHOLD,
-      sources: found.hits.slice(0, 8).map((h) => ({ title: h.title, url: h.url })),
+      sources,
       costDollars: found.costDollars,
     },
   };
 }
 
-/**
- * Leitura curta para a tela, combinando saturação com a presença dos grandes.
- *
- * A combinação é o que decide: demanda alta com as grandes na frente é disputa
- * cara; demanda menor sem especialista é espaço aberto. Nenhum dos dois números
- * diz isso sozinho.
- */
 export function describeMarket(scan: MarketScan): string {
-  if (scan.contentOnly) return 'A busca achou conteúdo sobre o tema, não fornecedores — verificar à mão.';
-
-  const nivel = Math.round(scan.saturation);
-  const comGrandes = scan.bigPlayers > 0.5;
-
-  if (nivel === 0) return 'Ninguém encontrado oferecendo isso — oferta a construir.';
-  if (nivel === 1) return 'Poucos fornecedores, oferta genérica — espaço para quem se especializar.';
-  if (nivel === 2) {
-    return comGrandes
-      ? 'Mercado formado, já com grandes consultorias.'
-      : 'Mercado formado, mas sem as grandes consultorias — espaço para especialista.';
-  }
-  return comGrandes
-    ? 'Mercado consolidado e disputado pelas grandes consultorias.'
-    : 'Mercado consolidado entre especialistas.';
+  return marketSummary(scan.saturation, scan.contentOnly, scan.bigPlayers);
 }

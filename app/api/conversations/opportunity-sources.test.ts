@@ -39,7 +39,7 @@ describe('negócios sustentados por conversas secundárias', () => {
   });
 
   it('o detalhe inclui fonte primária ou evidência adicional sem multiplicar a oportunidade', async () => {
-    results.push([{ type: 'reuniao' }], [{ id: 'shared-opportunity', conversationId: 'primary' }]);
+    results.push([{ id: 'secondary', type: 'reuniao' }], [{ id: 'shared-opportunity', conversationId: 'primary' }]);
     const response = await opportunityDetail(request, params('secondary'));
     expect(await response.json()).toEqual({ data: [{ id: 'shared-opportunity', conversationId: 'primary' }] });
     const query = dialect.sqlToQuery(where.mock.calls[1][0] as SQL);

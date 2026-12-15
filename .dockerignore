@@ -19,3 +19,13 @@ README.md
 docs
 scripts/verify
 e2e_cleanup.mjs
+
+# Identidade temporária do Google Cloud
+gha-creds-*.json
+**/gha-creds-*.json
+.github
+.aiox
+*.tsbuildinfo
+**/.env*
+*.pem
+meetings_access.*

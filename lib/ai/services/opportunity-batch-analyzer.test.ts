@@ -28,7 +28,7 @@ vi.mock('ai', () => ({
 // O cliente real exige AZURE_OPENAI_API_KEY. O orçamento de tokens é mantido
 // pequeno de propósito para que os testes de agrupamento consigam estourá-lo.
 vi.mock('@/lib/ai/client', () => ({
-  anthropic: () => 'modelo-fake',
+  azure: () => 'modelo-fake',
   DEFAULT_MODEL: 'fake',
   RETRY_CONFIG: { maxRetries: 0, maxRateLimitWaits: 0 },
   getRetryDelay: () => 0,
@@ -211,7 +211,7 @@ describe('mesclagem entre grupos', () => {
     responses.push({ opportunities: [opp('Mesmo ID', ['C1'])] });
     const item = grande('a', 'resumo'.repeat(60));
     const result = await analyzeOpportunityBatch([item, item]);
-    expect(result).toEqual({ success: true, groups: 2, data: [] });
+    expect(result).toEqual({ success: true, groups: 2, form: 'resumo', data: [] });
   });
 
   it('soma as fontes da mesma dor vista em grupos diferentes', async () => {

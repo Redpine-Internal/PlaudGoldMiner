@@ -42,8 +42,9 @@ vi.mock('@/lib/ai/services/incremental-theme-assign', () => ({
   MAX_ORPHANS_PER_RUN: 40,
 }));
 
-const { GET, POST: postRoute } = await import('@/app/api/opportunities/themes/route');
+const { GET: getRoute, POST: postRoute } = await import('@/app/api/opportunities/themes/route');
 
+const GET = () => getRoute(new NextRequest('http://localhost/api/opportunities/themes'));
 const POST = (body?: unknown) =>
   postRoute(new NextRequest('http://localhost/api/opportunities/themes', {
     method: 'POST', body: JSON.stringify(body),
@@ -138,6 +139,7 @@ describe('POST /api/opportunities/themes', () => {
         sql.includes('AS member_version') ? (results.shift()?.rows ?? initial) :
         sql.includes('SELECT id, name, rationale FROM') ? themes :
         sql.includes('o.pain, o.context') ? (results.shift()?.rows ?? orphans) :
+        sql.includes('INSERT INTO app_theme_changes') ? [{}] :
         sql.includes('ON CONFLICT (slug)') ? [{ id: 't1', slug: 'gestão de terceiros' }] :
         sql.includes('WITH membros') ? [linha()] :
         sql.includes('AS n') ? [{ n: 3 }] :
@@ -168,7 +170,9 @@ describe('POST /api/opportunities/themes', () => {
     expect(members?.sql).toContain('WHERE m.theme_id IS DISTINCT FROM EXCLUDED.theme_id');
     expect(members?.params).toEqual([['o1', 'o0'], ['t1', 't1']]);
     expect(sqls().some((s) => s.includes('first_seen_at') && s.includes('LEAST'))).toBe(true);
-    expect(calls.find((c) => c.sql.includes("SET status = 'arquivado'"))?.params).toEqual([['anterior']]);
+    expect(calls.some(c => c.sql.includes("SET status = 'arquivado'"))).toBe(false);
+    expect(calls.find(c => c.sql.includes('INSERT INTO app_theme_changes'))?.params.slice(1))
+      .toEqual([['o1', 'o0'], ['anterior', 'anterior']]);
   });
 
   it('funde slugs repetidos na gravação em lote, preservando todos os vínculos', async () => {

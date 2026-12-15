@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { pool } from '@/lib/db';
-import { enrichWithConversation } from '@/lib/n8n/enrich';
+import { enrichWithConversation } from '@/lib/presentation/conversation-enrichment';
 import { opportunityHasEligibleSourceSql } from '@/lib/conversations/classification';
 
 // Fonte local: app_opportunities tem 1 linha por oportunidade, então o id da URL
@@ -51,8 +51,8 @@ export async function GET(
       }))
     );
     return NextResponse.json({ data: card });
-  } catch (error) {
-    console.error('Error fetching opportunity:', error);
+  } catch {
+    console.error('Error fetching opportunity:');
     return NextResponse.json({ error: 'Failed to fetch opportunity' }, { status: 500 });
   }
 }
@@ -105,8 +105,8 @@ export async function PATCH(
     }
 
     return NextResponse.json({ data: { id, priority } });
-  } catch (error) {
-    console.error('Error updating opportunity priority:', error);
+  } catch {
+    console.error('Error updating opportunity priority:');
     return NextResponse.json({ error: 'Falha ao marcar a prioridade' }, { status: 500 });
   }
 }
@@ -141,9 +141,9 @@ export async function DELETE(
       return NextResponse.json({ error: 'Opportunity not found' }, { status: 404 });
     }
     return NextResponse.json({ data: { id, deleted: true } });
-  } catch (error) {
+  } catch {
     await client.query('ROLLBACK').catch(() => {});
-    console.error('Error deleting opportunity:', error);
+    console.error('Error deleting opportunity:');
     return NextResponse.json({ error: 'Falha ao excluir o novo negócio' }, { status: 500 });
   } finally {
     client.release();

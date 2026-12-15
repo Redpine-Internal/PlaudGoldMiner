@@ -27,7 +27,7 @@ interface N8nHealth {
 
 function IntegrationStatus() {
   const [n8n, setN8n] = useState<N8nHealth | null>(null);
-  const [drive, setDrive] = useState<"connected" | "disconnected" | "error" | null>(null);
+  const [drive, setDrive] = useState<"connected" | "disconnected" | "unavailable" | "error" | null>(null);
   const [checking, setChecking] = useState(true);
   const [error, setError] = useState("");
   const check = useCallback(async () => {
@@ -37,7 +37,7 @@ function IntegrationStatus() {
         .catch(() => { setN8n(null); setError("Não foi possível verificar o n8n."); }),
       fetchJson("/api/drive/folders?pageSize=1")
         .then(() => setDrive("connected"))
-        .catch((failure: unknown) => setDrive(failure instanceof ApiError && failure.status === 401 ? "disconnected" : "error")),
+        .catch((failure: unknown) => setDrive(failure instanceof ApiError && failure.status === 401 ? "disconnected" : failure instanceof ApiError && failure.status === 503 ? "unavailable" : "error")),
     ]).finally(() => setChecking(false));
   }, []);
 
@@ -47,8 +47,8 @@ function IntegrationStatus() {
     <div style={{ display: "grid", gap: 16 }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
         <span><Icon name="cloud-upload" size={20} /> Google Drive</span>
-        <span role="status">{checking ? "Verificando..." : drive === "connected" ? "Conectado" : drive === "disconnected" ? "Não conectado" : "Falha na verificação"}</span>
-        {!checking && drive !== "connected" ? <Button size="sm" variant="outline" onClick={() => void signIn("google", { callbackUrl: "/configuracoes" }).catch(() => setError("Não foi possível abrir a conexão com o Google."))}>Conectar Google Drive</Button> : null}
+        <span role="status">{checking ? "Verificando..." : drive === "connected" ? "Conectado" : drive === "disconnected" ? "Não conectado" : drive === "unavailable" ? "Integração não configurada no servidor" : "Falha na verificação"}</span>
+        {!checking && drive === "disconnected" ? <Button size="sm" variant="outline" onClick={() => void signIn("google", { callbackUrl: "/configuracoes" }).catch(() => setError("Não foi possível abrir a conexão com o Google."))}>Conectar Google Drive</Button> : null}
         {!checking && drive === "connected" ? <Button size="sm" variant="outline" onClick={() => {
           setChecking(true);
           void signOut({ redirect: false }).then(() => check()).catch(() => { setError("Não foi possível desconectar o Google Drive."); setChecking(false); });

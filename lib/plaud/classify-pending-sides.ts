@@ -18,6 +18,7 @@ export interface ClassifySidesSummary {
   failed: number;
   /** Conversas que ficaram acima do limite de fala indeterminada. */
   unusable: number;
+  deferred?: boolean;
 }
 
 /**
@@ -48,8 +49,10 @@ async function pendingMeetingIds(limit: number): Promise<string[]> {
         AND btrim(m.transcription) <> ''
         AND m.transcription LIKE '%Speaker %'
         AND ${miningEligibleSql("COALESCE(m.metadata->>'type', 'nao_classificado')")}
-        AND COALESCE((m.metadata->'speaker_sides'->>'v')::int, -1) < $1
-      ORDER BY m.meeting_date DESC NULLS LAST
+        AND (COALESCE((m.metadata->'speaker_sides'->>'v')::int, -1) < $1
+             OR m.metadata->>'speaker_sides_revision' IS DISTINCT FROM md5(m.transcription))
+        AND (m.metadata->>'speaker_skip') IS DISTINCT FROM ($1::int::text || '/' || md5(m.transcription))
+      ORDER BY m.metadata->>'speaker_failed_at' ASC NULLS FIRST, m.meeting_date DESC NULLS LAST, m.id
       LIMIT $2`,
     [SPEAKER_SIDES_VERSION, limit]
   );
@@ -64,20 +67,31 @@ async function load(meetingId: string) {
   return rows[0] ?? null;
 }
 
-async function save(meetingId: string, sides: StoredSpeakerSides) {
+async function save(meetingId: string, sides: StoredSpeakerSides, transcription: string) {
   // Mescla: metadata carrega type, topics e plaud_file_id, que não podem ser
   // sobrescritos por esta etapa.
   await pool.query(
     `UPDATE meetings
-        SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('speaker_sides', $2::jsonb),
+        SET metadata = (COALESCE(metadata, '{}'::jsonb) - 'speaker_skip' - 'speaker_failed_at')
+              || jsonb_build_object('speaker_sides', $2::jsonb, 'speaker_sides_revision', md5(transcription)),
             updated_at = now()
-      WHERE id = $1`,
-    [meetingId, JSON.stringify(sides)]
+      WHERE id = $1 AND transcription = $3
+        AND ${miningEligibleSql("COALESCE(metadata->>'type','nao_classificado')")}`,
+    [meetingId, JSON.stringify(sides), transcription]
+  );
+}
+
+async function skip(meetingId: string, transcription: string) {
+  await pool.query(
+    `UPDATE meetings SET metadata = (COALESCE(metadata, '{}'::jsonb) - 'speaker_sides' - 'speaker_sides_revision')
+      || jsonb_build_object('speaker_skip', $2::text || '/' || md5(transcription))
+      WHERE id = $1 AND transcription = $3`,
+    [meetingId, SPEAKER_SIDES_VERSION, transcription]
   );
 }
 
 export async function classifyPendingSpeakerSides(
-  limit = MAX_POR_EXECUCAO
+  limit = MAX_POR_EXECUCAO, deadline?: number
 ): Promise<ClassifySidesSummary> {
   const summary: ClassifySidesSummary = { classified: 0, skipped: 0, failed: 0, unusable: 0 };
 
@@ -85,13 +99,24 @@ export async function classifyPendingSpeakerSides(
   // ela antes e precisa continuar funcionando.
   if (!isTypeSafeConfigured()) return summary;
 
-  const ids = await pendingMeetingIds(limit);
+  const ids = await pendingMeetingIds(limit + 1);
+  if (ids.length > limit) summary.deferred = true;
+  const signal = deadline === undefined ? undefined : AbortSignal.timeout(Math.max(0, deadline - Date.now()));
   if (!ids.length) return summary;
 
   console.log(`[Sides] Classificando falantes de ${ids.length} conversa(s)...`);
 
-  for (const id of ids) {
-    const r = await classifyConversationSides(id, { load, save });
+  for (const id of ids.slice(0, limit)) {
+    if (signal?.aborted || (deadline != null && Date.now() >= deadline)) {
+      summary.deferred = true;
+      break;
+    }
+    // A consulta da fila já validou versão e revisão da transcrição.
+    const r = await classifyConversationSides(id, { load, save, skip }, { force: true, signal });
+    if (signal?.aborted) {
+      summary.deferred = true;
+      break;
+    }
     if (r.status === 'classified') {
       summary.classified += 1;
       if (r.indeterminateShare > 0.3) summary.unusable += 1;
@@ -99,7 +124,10 @@ export async function classifyPendingSpeakerSides(
       summary.skipped += 1;
     } else {
       summary.failed += 1;
-      console.warn(`[Sides] Falha em ${id}: ${r.reason}`);
+      await pool.query(
+        `UPDATE meetings SET metadata=COALESCE(metadata,'{}'::jsonb) ||
+           jsonb_build_object('speaker_failed_at',now()) WHERE id=$1`, [id]);
+      console.warn('[Sides] Falha ao classificar', id);
     }
   }
 

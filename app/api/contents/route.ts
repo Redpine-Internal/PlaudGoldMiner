@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { pool } from '@/lib/db';
-import type { ContentCard } from '@/lib/n8n/mappers';
-import { enrichWithConversation } from '@/lib/n8n/enrich';
+import type { ContentCard } from '@/lib/presentation/content-card';
+import { enrichWithConversation } from '@/lib/presentation/conversation-enrichment';
 import { collectionPagination, collectionSearch, collectionValues, foldedSearchSql, statusCounts } from '@/lib/collection-query';
 import { contentIsEligibleSql, miningEligibleSql } from '@/lib/conversations/classification';
 
@@ -16,8 +16,12 @@ interface AppContentRow {
   theme: string;
   outline: string;
   draft: string | null;
+  editorial_version: number;
+  approved_draft: string | null;
+  approved_version: number | null;
   mention_count: number;
   relevance_score: number;
+  relevance_scale: number | null;
   status: string;
   notes: string | null;
   conversation_id: string | null;
@@ -58,17 +62,19 @@ export async function GET(request: NextRequest) {
     const [res, count, counts, formats] = await Promise.all([
       pool.query<AppContentRow>(
       `SELECT c.id, c.title, c.theme, c.platform, c.subtype, c.outline, c.draft,
-              c.mention_count, c.relevance_score, c.status, c.notes, c.created_at,
+              c.editorial_version, c.approved_draft, c.approved_version,
+              src.mention_count, c.relevance_score, c.relevance_scale, c.status, c.notes, c.created_at,
               src.conversation_id
          FROM app_contents c
          LEFT JOIN LATERAL (
-           SELECT content_source.conversation_id
+           SELECT (array_agg(content_source.conversation_id ORDER BY content_source.id))[1] AS conversation_id,
+                  count(DISTINCT content_source.conversation_id)::integer AS mention_count
              FROM app_content_sources content_source
              JOIN conversations source_conversation
                ON source_conversation.id::text = content_source.conversation_id::text
             WHERE content_source.content_id = c.id
               AND ${miningEligibleSql('source_conversation.type')}
-            ORDER BY content_source.id LIMIT 1
+              AND content_source.excerpt ~ '[^[:space:]]'
          ) src ON true
         ${where}
         ORDER BY c.created_at DESC, c.id DESC
@@ -89,8 +95,12 @@ export async function GET(request: NextRequest) {
         theme: r.theme,
         outline: r.outline,
         draft: r.draft ?? null,
+        version: r.editorial_version,
+        approvedDraft: r.approved_draft,
+        approvedVersion: r.approved_version,
         mentionCount: r.mention_count,
         relevanceScore: r.relevance_score,
+        relevanceScale: r.relevance_scale,
         status: r.status,
         notes: r.notes,
         conversationId: r.conversation_id,
@@ -99,8 +109,8 @@ export async function GET(request: NextRequest) {
     );
 
     return NextResponse.json({ data: cards, total: Number(count.rows[0]?.total ?? 0), counts: statusCounts(counts.rows), platforms: formats.rows.map((row) => row.platform), limit, offset });
-  } catch (error) {
-    console.error('Error fetching contents:', error);
+  } catch {
+    console.error('Falha ao listar conteúdos');
     return NextResponse.json({ error: 'Failed to fetch contents' }, { status: 500 });
   }
 }

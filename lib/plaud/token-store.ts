@@ -31,12 +31,12 @@ type RefreshFn = (refreshToken: string) => Promise<RefreshResponse>;
 async function realRefresh(refreshToken: string): Promise<RefreshResponse> {
   const res = await fetch(REFRESH_URL, {
     method: 'POST',
+    signal: AbortSignal.timeout(20_000),
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ refresh_token: refreshToken }),
   });
   if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new PlaudAuthError(`Falha ao renovar o token do Plaud (${res.status}). ${body.slice(0, 200)}`);
+    throw new PlaudAuthError(`Falha ao renovar o token do Plaud (${res.status}).`);
   }
   return (await res.json()) as RefreshResponse;
 }

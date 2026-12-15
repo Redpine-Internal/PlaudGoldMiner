@@ -29,8 +29,8 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
       pool.query<TaskRow>('SELECT id, project_id AS "projectId", column_id AS "columnId", title, detail, kind, position, created_at AS "createdAt" FROM app_project_tasks WHERE project_id = $1 ORDER BY position ASC', [id]),
     ]);
     return NextResponse.json({ data: { project: project.rows[0], columns: columns.rows, tasks: tasks.rows } });
-  } catch (error) {
-    console.error('Error fetching project:', error);
+  } catch {
+    console.error('Error fetching project:');
     return NextResponse.json({ error: 'Failed to fetch project' }, { status: 500 });
   }
 }
@@ -59,8 +59,8 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     );
     if (!project.rowCount) return NextResponse.json({ error: 'Project not found' }, { status: 404 });
     return NextResponse.json({ data: project.rows[0] });
-  } catch (error) {
-    console.error('Error updating project:', error);
+  } catch {
+    console.error('Error updating project:');
     return NextResponse.json({ error: 'Failed to update project' }, { status: 500 });
   }
 }
@@ -87,8 +87,8 @@ export async function DELETE(_request: NextRequest, { params }: { params: Promis
     } finally {
       client.release();
     }
-  } catch (error) {
-    console.error('Error deleting project:', error);
+  } catch {
+    console.error('Error deleting project:');
     return NextResponse.json({ error: 'Failed to delete project' }, { status: 500 });
   }
 }

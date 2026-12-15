@@ -19,10 +19,10 @@ export async function POST() {
     }
     const cause = error instanceof IngestRunError ? error.cause : error;
     if (cause instanceof PlaudAuthError) {
-      console.error('[API] POST /api/plaud/sync auth error:', cause);
+      console.error('[API] POST /api/plaud/sync auth error');
       return Response.json({ error: PLAUD_AUTH_CLIENT_MESSAGE, code: 'plaud_auth' }, { status: 401 });
     }
-    console.error('[API] POST /api/plaud/sync error:', error);
+    console.error('[API] POST /api/plaud/sync error');
     return Response.json(
       { error: 'Internal server error', partial: error instanceof IngestRunError ? error.partial : undefined },
       { status: 500 }

@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { X, HardDrive } from 'lucide-react';
 import { DriveFilePicker } from './DriveFilePicker';
 import { useModalDialog } from '@/hooks/use-modal-dialog';
@@ -23,6 +24,7 @@ export function DriveImportModal({
   onClose,
   onSuccess,
 }: DriveImportModalProps) {
+  const router = useRouter();
   const [isImporting, setIsImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -47,8 +49,10 @@ export function DriveImportModal({
         throw new Error(data.error || 'Erro ao importar arquivo');
       }
 
+      if (!data.data?.id) throw new Error("O Drive não retornou o identificador da conversa.");
       onSuccess?.();
       onClose();
+      router.push(`/conversas/${encodeURIComponent(data.data.id)}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro desconhecido');
     } finally {
@@ -56,9 +60,15 @@ export function DriveImportModal({
     }
   };
 
+  const cancel = () => {
+    if (isImporting) return;
+    setError(null);
+    onClose();
+  };
+
   const dialogRef = useModalDialog({
     isOpen,
-    onClose,
+    onClose: cancel,
     canClose: !isImporting,
   });
 
@@ -69,7 +79,7 @@ export function DriveImportModal({
       {/* Backdrop */}
       <div
         className="ds-modal-backdrop absolute inset-0"
-        onClick={isImporting ? undefined : onClose}
+        onClick={isImporting ? undefined : cancel}
       />
 
       {/* Modal */}
@@ -88,7 +98,7 @@ export function DriveImportModal({
             <h2 id="drive-import-dialog-title" className="text-lg font-semibold">Importar do Google Drive</h2>
           </div>
           <button
-            onClick={onClose}
+            onClick={cancel}
             className="icon-btn hover:bg-muted"
             disabled={isImporting}
             aria-label="Fechar importação do Drive"
@@ -107,7 +117,7 @@ export function DriveImportModal({
         {/* File picker */}
         <DriveFilePicker
           onSelect={handleFileSelect}
-          onCancel={onClose}
+          onCancel={cancel}
           isImporting={isImporting}
         />
       </div>

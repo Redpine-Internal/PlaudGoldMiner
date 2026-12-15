@@ -3,7 +3,7 @@
 import 'dotenv/config';
 import { generateObject } from 'ai';
 import { z } from 'zod';
-import { anthropic, DEFAULT_MODEL } from '../lib/ai/client';
+import { azure, DEFAULT_MODEL } from '../lib/ai/client';
 import { pool } from '../lib/db';
 
 const dryRun = process.argv.includes('--dry-run');
@@ -30,7 +30,7 @@ async function main() {
   for (let i = 0; i < rows.length; i += 20) {
     const batch = rows.slice(i, i + 20);
     const { object } = await generateObject({
-      model: anthropic(DEFAULT_MODEL),
+      model: azure(DEFAULT_MODEL),
       schema: reclassSchema,
       system: 'Você classifica oportunidades de negócio de uma consultoria de SST (EHS Brasil). Taxonomia: treinamento (cursos/capacitações), consultoria (projetos/diagnósticos/assessoria), sistema (software/ferramenta/produto digital). Responda para TODOS os ids recebidos.',
       prompt: batch.map((r) => `id: ${r.id}\ntítulo: ${r.title}\ndor: ${r.pain}\ntipo atual: ${r.type}`).join('\n---\n'),

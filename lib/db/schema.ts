@@ -1,5 +1,6 @@
 import {
   pgTable,
+  jsonb,
   text,
   integer,
   real,
@@ -11,22 +12,9 @@ import {
 } from 'drizzle-orm/pg-core';
 
 // =====================================================================
-// Migrado de SQLite (libSQL) para Supabase Postgres.
-//
-// `conversations` NÃO é uma tabela: é uma VIEW sobre `meetings` (+ summaries)
-// com triggers INSTEAD OF no banco (ver /tmp/phase1_ddl.sql aplicado).
-// Por isso ela é declarada com pgView aqui — o Drizzle gera SELECT/INSERT/
-// UPDATE/DELETE contra a view, e o Postgres roteia para meetings/summaries.
-//
-// As tabelas de domínio da app foram recriadas como `app_*` (vazias, sem
-// dados legados). A Fase 2 migrará a UI para as tabelas dos agentes n8n
-// (business_opportunities/article_insights/social_posts); estas ficam como
-// fallback local.
-// =====================================================================
-
+// O contrato mínimo para testes locais está em scripts/qa/fixtures/base.sql.
+// Em produção, a view e seus gatilhos pertencem ao banco compartilhado.
 // ===== CONVERSATIONS =====
-// No banco, `conversations` é uma VIEW sobre `meetings` (+ summaries) com
-// triggers INSTEAD OF INSERT/UPDATE/DELETE (ver /tmp/phase1_ddl.sql aplicado).
 // Aqui declaramos como pgTable — o Drizzle não distingue tabela de view, só
 // gera `INSERT/UPDATE/DELETE INTO conversations`, que os triggers roteiam para
 // meetings/summaries. Usar pgView().existing() bloquearia insert/update no
@@ -96,6 +84,10 @@ export const contents = pgTable('app_contents', {
   status: text('status').notNull().default('sugerido'),
   notes: text('notes'),
   kind: text('kind').notNull().default('pauta'), // pauta / artigo_completo
+  editorialVersion: integer('editorial_version').notNull().default(0),
+  approvedDraft: text('approved_draft'),
+  approvedVersion: integer('approved_version'),
+  relevanceScale: integer('relevance_scale'),
   draft: text('draft'),                          // rascunho integral gerado
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
@@ -232,6 +224,7 @@ export const ideaEnrichment = pgTable('app_idea_enrichment', {
   interesting: boolean('interesting').notNull().default(false),
   notes: text('notes'),
   textOverride: text('text_override'),
+  editVersion: integer('edit_version').notNull().default(0),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
@@ -247,6 +240,7 @@ export const ideaEnrichmentReference = pgTable('app_idea_enrichment_reference', 
   title: text('title'),
   url: text('url').notNull(),
   storagePath: text('storage_path'),
+  storageState: text('storage_state').notNull().default('ready'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   index('app_idea_enrichment_reference_eid_idx').on(table.enrichmentId),
@@ -279,6 +273,7 @@ export const ingestRuns = pgTable('app_ingest_runs', {
   processFailed: integer('process_failed').notNull().default(0),
   errors: text('errors'),
   errorMessage: text('error_message'),
+  progress: jsonb('progress').notNull().default({}),
 }, (table) => [
   index('app_ingest_runs_started_idx').on(table.startedAt),
 ]);

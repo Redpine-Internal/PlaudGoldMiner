@@ -21,6 +21,15 @@ describe('/api/enrichment eligibility', () => {
     expect(query.mock.calls[0][0]).toContain('eligible_conversation.type IN');
   });
 
+  it('o editor distingue uma origem inelegível de um enriquecimento vazio', async () => {
+    query.mockResolvedValueOnce({ rows: [{ eligible: false }] });
+    const response = await GET(new NextRequest(
+      'http://localhost/api/enrichment?editing=true&sourceType=opportunity&sourceId=op-1'
+    ));
+    expect(response.status).toBe(409);
+    expect(query).toHaveBeenCalledOnce();
+  });
+
   it('bloqueia a edição de conteúdo fora da mineração', async () => {
     query.mockResolvedValueOnce({ rows: [{ eligible: false }] });
     const response = await PUT(new NextRequest('http://localhost/api/enrichment', {

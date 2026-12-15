@@ -1,7 +1,8 @@
+import { setTimeout as wait } from 'node:timers/promises';
 import { opportunityIdentity } from '@/lib/ai/opportunity-identity';
 import { generateObject } from 'ai';
 import {
-  anthropic,
+  azure,
   DEFAULT_MODEL,
   RETRY_CONFIG,
   getRetryDelay,
@@ -23,6 +24,7 @@ import {
 export interface ProcessTranscriptionOptions {
   maxRetries?: number;
   timeout?: number;
+  signal?: AbortSignal;
 }
 
 export interface ProcessTranscriptionError {
@@ -47,6 +49,7 @@ export async function processTranscription(
   transcription: string,
   options: ProcessTranscriptionOptions = {}
 ): Promise<ProcessTranscriptionResponse> {
+  options.signal?.throwIfAborted();
   // Validate input
   if (!transcription || transcription.trim().length === 0) {
     return {
@@ -112,6 +115,8 @@ async function processChunk(
   options: ProcessTranscriptionOptions = {}
 ): Promise<ProcessTranscriptionResponse> {
   const { maxRetries = RETRY_CONFIG.maxRetries } = options;
+  const pause = (ms: number) => options.signal
+    ? wait(ms, undefined, { signal: options.signal }) : sleep(ms);
   // Separate budget for 429s: each rate-limit wait can be ~60s, so we allow only
   // a small number before failing fast (see RETRY_CONFIG.maxRateLimitWaits).
   let rateLimitWaits = 0;
@@ -124,9 +129,10 @@ async function processChunk(
   // rateLimitWaits so a 429 can't be masked as a transient error and vice-versa.
   let attempt = 0;
   while (true) {
+    options.signal?.throwIfAborted();
     try {
       const { object, finishReason } = await generateObject({
-        model: anthropic(DEFAULT_MODEL),
+        model: azure(DEFAULT_MODEL),
         schema: transcriptionResultSchema,
         system: TRANSCRIPTION_SYSTEM_PROMPT,
         prompt: createUserPrompt(transcription),
@@ -135,8 +141,10 @@ async function processChunk(
         // masking Azure's `retry-after`. We own retries in this loop instead so
         // a 429 waits out the real quota window (see getRateLimitDelay).
         maxRetries: 0,
+        abortSignal: options.signal,
       });
 
+      options.signal?.throwIfAborted();
       // Alert #2: a truncated response returns finishReason 'length', not an
       // error. The parsed object may be incomplete — treat it as a failure.
       if (finishReason === 'length') {
@@ -156,8 +164,9 @@ async function processChunk(
         data: object,
       };
     } catch (error) {
+      options.signal?.throwIfAborted();
       lastError = error;
-      console.error(`[AI] Attempt ${attempt + 1}/${maxRetries + 1} failed:`, error);
+      console.error(`[AI] Falha na tentativa ${attempt + 1}/${maxRetries + 1}`);
 
       // Don't retry on certain errors
       if (error instanceof Error) {
@@ -216,7 +225,7 @@ async function processChunk(
         console.log(
           `[AI] Rate limited (wait ${rateLimitWaits}/${RETRY_CONFIG.maxRateLimitWaits}) — retrying in ${delay}ms...`
         );
-        await sleep(delay);
+        await pause(delay);
         continue; // don't burn the generic retry budget on a 429
       }
 
@@ -224,7 +233,7 @@ async function processChunk(
       if (attempt >= maxRetries) break;
       const delay = getRetryDelay(attempt);
       console.log(`[AI] Retrying in ${delay}ms (attempt ${attempt + 1}/${maxRetries})...`);
-      await sleep(delay);
+      await pause(delay);
       attempt++;
     }
   }

@@ -21,7 +21,11 @@ interface Content {
   subtype: string | null;
   theme: string;
   outline: string | null;
-  draft?: string | null;
+  draft: string | null;
+  version: number;
+  approvedDraft: string | null;
+  approvedVersion: number | null;
+  relevanceScale: number | null;
   mentionCount: number;
   relevanceScore: number;
   status: "sugerido" | "rascunho" | "em_revisao" | "aprovado" | "descartado" | "producao" | "publicado";
@@ -45,20 +49,23 @@ const CT_PLATFORMS = ["artigo", "post", "carrossel", "roteiro"] as const;
 
 type ConteudoFilters = { status: string; platforms: string[]; railOpen: boolean };
 
-const ConteudosPage = () => {
+const ConteudosPage = ({ review }: { review: boolean }) => {
   const enrichment = useEnrichment();
   const searchParams = useSearchParams();
   const urlQ = searchParams.get("q") ?? "";
   const isMobile = useIsMobile();
   const [q, setQ] = useState(urlQ);
   useEffect(() => { setQ(urlQ); }, [urlQ]);
-  const [f, setF] = usePersistedFilters<ConteudoFilters>("conteudos", { status: "", platforms: [], railOpen: true });
+  const [f, setF] = usePersistedFilters<ConteudoFilters>(review ? null : "conteudos", { status: review ? "sugerido" : "", platforms: [], railOpen: true });
   const [onlyInteresting, setOnlyInteresting] = useState(false);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [coverage, setCoverage] = useState("");
   const [genError, setGenError] = useState<string | null>(null);
   const [drafting, setDrafting] = useState<string | null>(null);
+  const [edits, setEdits] = useState<Record<string, DraftEdit | null>>({});
+  const [previews, setPreviews] = useState<Record<string, { draft: string; version: number }>>({});
   const [page, setPage] = useState(1);
 
   const query = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String((page - 1) * PAGE_SIZE) });
@@ -85,13 +92,13 @@ const ConteudosPage = () => {
     if (data && page > pageCount) setPage(pageCount);
   }, [page, pageCount, data]);
 
-  const setSt = async (id: string, s: string) => {
+  const setSt = async ({ id, version }: Content, s: string) => {
     setGenError(null);
     try {
       await fetchJson(`/api/contents/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: s }),
+        body: JSON.stringify({ status: s, expectedVersion: version }),
       });
       await mutate();
     } catch (err) {
@@ -100,18 +107,25 @@ const ConteudosPage = () => {
     }
   };
 
-  const generateDraft = async (id: string) => {
+  const generateDraft = async ({ id, version }: Content) => {
+    if (drafting) return;
+    setGenError(null);
     setDrafting(id);
     try {
-      const res = await fetch(`/api/contents/${id}/draft`, { method: "POST" });
+      const res = await fetch(`/api/contents/${id}/draft`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ expectedVersion: version }),
+      });
       if (!res.ok) {
         const body = await res.json().catch(() => null);
         setGenError(body?.error || `Falha ao gerar rascunho (HTTP ${res.status}).`);
         return;
       }
-      await mutate();
-    } catch (err) {
-      console.error("Failed to generate content draft:", err);
+      const { data } = await res.json();
+      if (data.preview) {
+        setPreviews(current => ({ ...current, [id]: { draft: data.draft, version: data.version } }));
+      } else await mutate();
+    } catch {
       setGenError("Não foi possível gerar o rascunho. Verifique a conexão e tente novamente.");
     } finally {
       setDrafting(null);
@@ -120,6 +134,7 @@ const ConteudosPage = () => {
 
   const generate = async () => {
     setGenerating(true);
+    setCoverage("");
     setGenError(null);
     try {
       const res = await fetch("/api/contents/analyze", { method: "POST" });
@@ -128,9 +143,10 @@ const ConteudosPage = () => {
         setGenError(body?.error || `Falha ao gerar conteúdos (HTTP ${res.status}).`);
         return;
       }
+      const { summary } = await res.json();
+      setCoverage(`${summary.suggestions} sugestão(ões) com origem em um recorte de ${summary.conversationsAnalyzed} de ${summary.eligible} conversas elegíveis. ${summary.rejected} descartada(s) por falta de fonte válida.`);
       await mutate();
-    } catch (err) {
-      console.error("Failed to generate contents:", err);
+    } catch {
       setGenError("Não foi possível gerar conteúdos. Verifique a conexão e tente novamente.");
     } finally {
       setGenerating(false);
@@ -199,7 +215,7 @@ const ConteudosPage = () => {
           <Button variant="outline" icon="refresh-cw" iconSpin={isValidating} title="Atualizar lista" onClick={() => mutate()} />
         )}
         <Button variant="primary" icon="sparkles" iconSpin={generating} onClick={generate} disabled={generating}>
-          {generating ? "Gerando..." : "Gerar Conteúdos →"}
+          {generating ? "Gerando..." : "Gerar com até 20 conversas recentes"}
         </Button>
         {isMobile ? (
           <Button variant="outline" onClick={() => setMobileActionsOpen((open) => !open)}>
@@ -236,6 +252,7 @@ const ConteudosPage = () => {
 
   const content = (
     <>
+      {coverage && <p role="status">{coverage}</p>}
       {genError ? (
         <div
           role="alert"
@@ -279,18 +296,20 @@ const ConteudosPage = () => {
                   outline={c.outline || undefined}
                   mentionCount={c.mentionCount}
                   relevanceScore={c.relevanceScore}
+                  relevanceScale={c.relevanceScale}
                   status={c.status}
                   createdAt={c.createdAt}
                   sourceId={c.id}
                   enrichText={c.theme}
                   draft={c.draft}
+                  editing={Boolean(edits[c.id])}
                   onApprove={() => {
-                    if (c.status === "sugerido") return generateDraft(c.id);
-                    if (c.status === "rascunho") return setSt(c.id, "em_revisao");
-                    if (c.status === "em_revisao") return setSt(c.id, "aprovado");
-                    if (c.status === "aprovado") return setSt(c.id, "publicado");
+                    if (c.status === "sugerido") return generateDraft(c);
+                    if (c.status === "rascunho") return setSt(c, "em_revisao");
+                    if (c.status === "em_revisao") return setSt(c, "aprovado");
+                    if (c.status === "aprovado") return setSt(c, "publicado");
                   }}
-                  onDiscard={() => setSt(c.id, "descartado")}
+                  onDiscard={() => setSt(c, "descartado")}
                   action={
                     <StartProjectButton
                       sourceType="content"
@@ -300,10 +319,12 @@ const ConteudosPage = () => {
                       style={{ alignSelf: "flex-start" }}
                     />
                   }
-                  footer={c.draft ? (
+                  footer={c.draft !== null || previews[c.id] || c.status !== "sugerido" ? (
                     <details>
                       <summary style={{ font: "500 12px/16px var(--fontFamily)", cursor: "pointer" }}>Editar / regerar rascunho</summary>
-                      <DraftEditor id={c.id} draft={c.draft} onSaved={mutate} onRegenerate={() => generateDraft(c.id)} regenerating={drafting === c.id} />
+                      <DraftEditor content={c} edit={edits[c.id] ?? null}
+                        setEdit={value => setEdits(current => ({ ...current, [c.id]: value }))} preview={previews[c.id]} onSaved={mutate}
+                        onRegenerate={() => generateDraft(c)} regenerating={drafting === c.id} />
                     </details>
                   ) : undefined}
                 />
@@ -358,36 +379,43 @@ const ConteudosPage = () => {
 };
 
 export default function ConteudosRoute() {
-  return <Suspense fallback={null}><ConteudosPage /></Suspense>;
+  return <Suspense fallback={null}><ContentsQuery /></Suspense>;
 }
 
-function DraftEditor({
-  id,
-  draft,
-  onSaved,
-  onRegenerate,
-  regenerating,
-}: {
-  id: string;
-  draft: string;
-  onSaved: () => void;
+function ContentsQuery() {
+  const review = useSearchParams().get("fila") === "revisar";
+  return <ConteudosPage key={String(review)} review={review} />;
+}
+
+type DraftEdit = { text: string; version: number };
+function DraftEditor({ content, preview, onSaved, onRegenerate, regenerating, edit, setEdit }: {
+  edit: DraftEdit | null;
+  setEdit: (value: DraftEdit | null) => void;
+  content: Content;
+  preview?: { draft: string; version: number };
+  onSaved: () => Promise<unknown>;
   onRegenerate: () => void;
   regenerating: boolean;
 }) {
-  const [text, setText] = useState(draft);
+  const { id, draft, version, approvedDraft, approvedVersion, status } = content;
+  // Fixe a versão quando a edição começar. Uma atualização do SWR não pode
+  // trocar nem o texto local nem a revisão usada para protegê-lo.
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-  useEffect(() => setText(draft), [draft]);
+  const protectedDraft = status === "publicado" || status === "aprovado";
+  const stale = edit && edit.version !== version;
   const save = async () => {
+    if (!edit || stale) return;
     setSaving(true);
     setSaveError(null);
     try {
       await fetchJson(`/api/contents/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ draft: text }),
+        body: JSON.stringify({ draft: edit.text, expectedVersion: edit.version, newDraft: protectedDraft }),
       });
       await onSaved();
+      setEdit(null);
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : "Não foi possível salvar o rascunho.");
     } finally {
@@ -396,22 +424,35 @@ function DraftEditor({
   };
   return (
     <div style={{ marginTop: 8 }}>
-      {saveError ? <p role="alert">{saveError}</p> : null}
+      {saveError || stale ? <p role="alert">{stale ? "O conteúdo mudou. Copie seu texto antes de recarregar." : saveError}</p> : null}
+      {protectedDraft ? <p>Salvar abre um novo rascunho e mantém a última versão aprovada.</p> : null}
+      {approvedDraft != null && draft !== approvedDraft ? (
+        <details><summary>Versão aprovada {approvedVersion}</summary><p style={{ whiteSpace: "pre-wrap" }}>{approvedDraft}</p></details>
+      ) : null}
       <textarea
         aria-label="Editar rascunho do conteúdo"
-        value={text}
-        onChange={(e) => setText(e.target.value)}
+        value={edit?.text ?? draft ?? ""}
+        disabled={saving}
+        onChange={(e) => setEdit({ text: e.target.value, version: edit?.version ?? version })}
         rows={14}
         style={{ width: "100%", boxSizing: "border-box", font: "400 13px/19px var(--fontFamily)", background: "transparent", color: "inherit", border: "1px solid var(--color-border)", borderRadius: 5, padding: 8, resize: "vertical" }}
       />
-      <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
-        <Button variant="primary" size="sm" onClick={save} disabled={saving || text === draft}>
-          {saving ? "Salvando..." : "Salvar rascunho"}
+      <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+        <Button variant="primary" size="sm" onClick={save} disabled={saving || !!stale || !edit || edit.text === draft}>
+          {saving ? "Salvando..." : protectedDraft ? "Salvar como novo rascunho" : "Salvar rascunho"}
         </Button>
-        <Button variant="outline" size="sm" onClick={onRegenerate} disabled={regenerating}>
-          {regenerating ? "Regenerando..." : "Regenerar"}
+        <Button variant="outline" size="sm" onClick={onRegenerate} disabled={regenerating || saving || !!edit || status === "descartado"}>
+          {regenerating ? "Gerando..." : "Gerar alternativa"}
         </Button>
+        {edit ? <Button variant="outline" size="sm" disabled={saving} onClick={() => {
+          setEdit(null); setSaveError(null); void onSaved();
+        }}>Descartar edição local</Button> : null}
       </div>
+      {preview?.version === version ? <div>
+        <h4>Alternativa da IA ainda não salva</h4>
+        <p style={{ whiteSpace: "pre-wrap" }}>{preview.draft}</p>
+        <Button size="sm" disabled={saving || !!edit} onClick={() => setEdit({ text: preview.draft, version })}>Usar no editor</Button>
+      </div> : null}
     </div>
   );
 }

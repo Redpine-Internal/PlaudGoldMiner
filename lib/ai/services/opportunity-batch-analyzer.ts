@@ -1,7 +1,7 @@
 import { opportunityIdentity } from '@/lib/ai/opportunity-identity';
 import { generateObject } from 'ai';
 import {
-  anthropic,
+  azure,
   DEFAULT_MODEL,
   RETRY_CONFIG,
   getRetryDelay,
@@ -60,7 +60,7 @@ export interface BatchSource {
 }
 
 export type BatchAnalyzeResponse =
-  | { success: true; data: BatchOpportunity[]; groups: number }
+  | { success: true; data: BatchOpportunity[]; groups: number; form: 'transcricao' | 'resumo' }
   | { success: false; error: { code: string; message: string; details?: unknown } };
 
 /**
@@ -213,7 +213,7 @@ export async function analyzeOpportunityBatch(
     );
   }
 
-  return { success: true, data, groups: groups.length };
+  return { success: true, data, groups: groups.length, form };
 }
 
 /** Quanto do resumo entra no extrato. O começo é onde o contexto está. */
@@ -363,7 +363,7 @@ async function runGroup(
   while (true) {
     try {
       const { object, finishReason } = await generateObject({
-        model: anthropic(DEFAULT_MODEL),
+        model: azure(DEFAULT_MODEL),
         schema: opportunityBatchSchema,
         system: OPPORTUNITY_BATCH_SYSTEM_PROMPT,
         prompt: createOpportunityBatchPrompt(inputs),
@@ -384,7 +384,7 @@ async function runGroup(
       return { success: true, data: object };
     } catch (error) {
       lastError = error;
-      console.error(`[AI] Grupo: tentativa ${attempt + 1}/${maxRetries + 1} falhou:`, error);
+      console.error(`[AI] Grupo: tentativa ${attempt + 1}/${maxRetries + 1} falhou:`);
 
       if (error instanceof Error) {
         if (error.message.includes('401') || error.message.includes('403')) {

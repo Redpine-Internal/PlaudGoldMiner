@@ -1,3 +1,5 @@
+import { conversationQueues } from '@/lib/conversations/queue';
+import { themeBoardQuery } from '@/lib/business-themes/board-query';
 import { NextResponse } from 'next/server';
 import { pool } from '@/lib/db';
 import { profileFirstName } from '@/lib/profile/default-profile';
@@ -34,6 +36,7 @@ interface BusinessThemeRow {
 interface ThemeCoverageRow {
   total: number;
   mapped: number;
+  archived: number;
   updated_at: string | null;
 }
 
@@ -120,12 +123,11 @@ export async function GET() {
       ),
       pool.query<{ count: number }>(
         `SELECT COUNT(*)::int AS count FROM conversations c
-          WHERE status = 'pendente' AND NULLIF(btrim(transcription), '') IS NOT NULL
-            AND ${miningEligibleSql('c.type')}`
+          WHERE ${conversationQueues.processar}`
       ),
       pool.query<{ count: number }>(
-        `SELECT COUNT(*)::int AS count FROM conversations
-          WHERE source = 'plaud' AND NULLIF(btrim(transcription), '') IS NULL`
+        `SELECT COUNT(*)::int AS count FROM conversations c
+          WHERE ${conversationQueues.transcricao}`
       ),
       pool.query<{ count: number }>(
         `SELECT COUNT(*)::int AS count FROM app_contents c WHERE status = 'sugerido'
@@ -171,11 +173,11 @@ export async function GET() {
                 COALESCE((SELECT count FROM top_type), 0)::int AS top_type_count`
       ),
       pool.query<ConversationRow>(
-        `SELECT COALESCE(NULLIF(source_file_id, ''), id::text) AS id, title, date
+        `SELECT id::text AS id, title, date::text AS date
            FROM conversations
           WHERE status = 'processado'
             AND ${miningEligibleSql('conversations.type')}
-          ORDER BY date DESC NULLS LAST
+          ORDER BY date DESC NULLS LAST, id
           LIMIT 4`
       ),
       pool.query<PipelineRow>(
@@ -189,33 +191,7 @@ export async function GET() {
       // soltas extraídas de reuniões. O resultado é cacheado para abrir o
       // dashboard sem custo nem latência de modelo.
       pool.query<BusinessThemeRow>(
-        `WITH active_members AS (
-           SELECT m.theme_id, m.opportunity_id
-             FROM app_business_theme_members m
-             JOIN app_opportunities o ON o.id = m.opportunity_id
-            WHERE o.status IS DISTINCT FROM 'descartada'
-              AND ${opportunityHasEligibleSourceSql('o')}
-         ), theme_conversations AS (
-           SELECT m.theme_id, s.conversation_id
-             FROM active_members m
-             JOIN app_opportunity_sources s ON s.opportunity_id = m.opportunity_id
-             JOIN conversations c
-               ON c.id::text = s.conversation_id
-              AND c.status = 'processado'
-              AND ${miningEligibleSql('c.type')}
-            GROUP BY m.theme_id, s.conversation_id
-         )
-         SELECT t.name,
-                t.rationale,
-                t.updated_at::text AS updated_at,
-                (SELECT COUNT(*)::int FROM active_members m WHERE m.theme_id = t.id)
-                  AS opportunities,
-                (SELECT COUNT(*)::int FROM theme_conversations c WHERE c.theme_id = t.id)
-                  AS conversations
-           FROM app_business_themes t
-          WHERE EXISTS (SELECT 1 FROM active_members m WHERE m.theme_id = t.id)
-          ORDER BY conversations DESC, opportunities DESC, t.name
-          LIMIT 4`
+        themeBoardQuery(undefined, 'summary').sql
       ),
       pool.query<ThemeCoverageRow>(
         `WITH active_opportunities AS (
@@ -225,16 +201,12 @@ export async function GET() {
               AND ${opportunityHasEligibleSourceSql('app_opportunities')}
          )
          SELECT COUNT(*)::int AS total,
-                COUNT(*) FILTER (WHERE EXISTS (
-                  SELECT 1
-                    FROM app_business_theme_members m
-                   WHERE m.opportunity_id = o.id
-                ))::int AS mapped,
-                (SELECT MAX(t.updated_at)::text
-                   FROM app_business_themes t
-                   JOIN app_business_theme_members m ON m.theme_id = t.id
-                   JOIN active_opportunities a ON a.id = m.opportunity_id) AS updated_at
-           FROM active_opportunities o`
+                COUNT(*) FILTER (WHERE t.status <> 'arquivado')::int AS mapped,
+                COUNT(*) FILTER (WHERE t.status = 'arquivado')::int AS archived,
+                (MAX(t.updated_at) FILTER (WHERE t.status <> 'arquivado'))::text AS updated_at
+           FROM active_opportunities o
+           LEFT JOIN app_business_theme_members m ON m.opportunity_id = o.id
+           LEFT JOIN app_business_themes t ON t.id = m.theme_id`
       ),
       pool.query<ProjectRow>(
         `SELECT id, title, description FROM app_projects
@@ -317,8 +289,7 @@ export async function GET() {
                      ON c.id::text = s.conversation_id
                     AND c.status = 'processado'
                     AND ${miningEligibleSql('c.type')}
-                  WHERE o.status IS DISTINCT FROM 'descartada'
-                    AND ${opportunityHasEligibleSourceSql('o')}) AS linked,
+                  WHERE o.status IS DISTINCT FROM 'descartada') AS linked,
                 (SELECT COUNT(*)::int FROM conversations c
                   WHERE status = 'processado' AND ${miningEligibleSql('c.type')}) AS total`
       ),
@@ -349,10 +320,12 @@ export async function GET() {
     const themeCoverageRow = themeCoverageRes.rows[0];
     const themeTotal = themeCoverageRow?.total ?? 0;
     const themeMapped = themeCoverageRow?.mapped ?? 0;
+    const themeArchived = themeCoverageRow?.archived ?? 0;
     const themeCoverage = {
       total: themeTotal,
       mapped: themeMapped,
-      ungrouped: Math.max(themeTotal - themeMapped, 0),
+      archived: themeArchived,
+      ungrouped: Math.max(themeTotal - themeMapped - themeArchived, 0),
       percent: themeTotal > 0 ? Math.round((themeMapped / themeTotal) * 100) : 0,
       updatedAt: themeCoverageRow?.updated_at ?? null,
     };
@@ -518,8 +491,8 @@ export async function GET() {
         weekSummary,
       },
     });
-  } catch (error) {
-    console.error('Error fetching dashboard:', error);
+  } catch {
+    console.error('[API] Falha ao carregar o painel');
     return NextResponse.json(
       { error: 'Falha ao carregar o dashboard' },
       { status: 500 }

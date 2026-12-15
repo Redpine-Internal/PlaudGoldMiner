@@ -1,4 +1,5 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
+import { connectionOptions } from '@/lib/db/connection';
 import { Pool } from 'pg';
 import * as schema from './schema';
 
@@ -15,9 +16,7 @@ const globalForDb = globalThis as unknown as { __meetingsPool?: Pool };
 export const pool =
   globalForDb.__meetingsPool ??
   new Pool({
-    connectionString,
-    // Supabase exige TLS; o cert é da cadeia Supabase, não local.
-    ssl: connectionString ? { rejectUnauthorized: false } : undefined,
+    ...connectionOptions(connectionString),
     max: 10,
   });
 

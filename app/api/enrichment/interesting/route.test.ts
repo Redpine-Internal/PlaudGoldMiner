@@ -18,7 +18,7 @@ describe('GET /api/enrichment/interesting', () => {
       textOverride: 'Edição pessoal mantida', notes: 'Notas mantidas', refCount: 2,
     };
     query.mockResolvedValueOnce({ rows: [content] });
-    const response = await GET();
+    const response = await GET(new Request('http://localhost/api/enrichment/interesting'));
     const sql = query.mock.calls[0][0] as string;
     for (const column of ['draft', 'outline', 'platform', 'subtype', 'status']) {
       expect(sql).toMatch(new RegExp(`c\\.${column}\\s+AS "${column}"`));
@@ -36,7 +36,7 @@ describe('GET /api/enrichment/interesting', () => {
     ];
     query.mockResolvedValueOnce({ rows });
 
-    const response = await GET();
+    const response = await GET(new Request('http://localhost/api/enrichment/interesting'));
 
     const sql = query.mock.calls[0][0] as string;
     const where = sql.slice(sql.indexOf('WHERE e.interesting')).replace(/\s+/g, ' ').trim();
@@ -54,7 +54,7 @@ describe('GET /api/enrichment/interesting', () => {
   it('não disfarça erro de leitura como lista vazia', async () => {
     query.mockRejectedValueOnce(new Error('database unavailable'));
 
-    const response = await GET();
+    const response = await GET(new Request('http://localhost/api/enrichment/interesting'));
 
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ error: 'Failed to list interesting' });

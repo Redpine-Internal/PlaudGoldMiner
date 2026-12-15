@@ -13,15 +13,15 @@ import { useCallback, useEffect, useState } from "react";
 const STORAGE_PREFIX = "pgm-filters-";
 
 export const usePersistedFilters = <T extends object>(
-  key: string,
+  key: string | null,
   initial: T,
 ): [T, (patch: Partial<T>) => void] => {
-  const storageKey = STORAGE_PREFIX + key;
+  const storageKey = key && STORAGE_PREFIX + key;
   const [state, setState] = useState<T>(initial);
 
   // Hidrata do localStorage só no cliente, após o mount.
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (!storageKey || typeof window === "undefined") return;
     try {
       const raw = window.localStorage.getItem(storageKey);
       if (!raw) return;
@@ -40,7 +40,7 @@ export const usePersistedFilters = <T extends object>(
     (patch: Partial<T>) => {
       setState((prev) => {
         const next = { ...prev, ...patch };
-        if (typeof window !== "undefined") {
+        if (storageKey && typeof window !== "undefined") {
           try {
             window.localStorage.setItem(storageKey, JSON.stringify(next));
           } catch {

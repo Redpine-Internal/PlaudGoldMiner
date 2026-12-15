@@ -47,5 +47,13 @@ export function createEnrichmentAutosave(
     }, delay);
   };
 
-  return { schedule, flush };
+  // Só a ação explícita de descartar pode abandonar o que falhou.
+  const discard = async () => {
+    clearTimer();
+    pending = null;
+    await inFlight?.catch(() => undefined);
+    pending = null;
+  };
+
+  return { schedule, flush, discard };
 }

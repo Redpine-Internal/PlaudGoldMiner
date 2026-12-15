@@ -37,8 +37,8 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     );
     if (!result.rowCount) return NextResponse.json({ error: 'Column not found' }, { status: 404 });
     return NextResponse.json({ data: toColumn(result.rows[0]) });
-  } catch (error) {
-    console.error('Error updating project column:', error);
+  } catch {
+    console.error('Error updating project column:');
     return NextResponse.json({ error: 'Failed to update project column' }, { status: 500 });
   }
 }
@@ -53,8 +53,8 @@ export async function DELETE(_request: NextRequest, { params }: { params: Promis
     const result = await pool.query('DELETE FROM app_project_columns WHERE id = $1 RETURNING id', [id]);
     if (!result.rowCount) return NextResponse.json({ error: 'Column not found' }, { status: 404 });
     return NextResponse.json({ data: { id } });
-  } catch (error) {
-    console.error('Error deleting project column:', error);
+  } catch {
+    console.error('Error deleting project column:');
     return NextResponse.json({ error: 'Failed to delete project column' }, { status: 500 });
   }
 }

@@ -25,8 +25,10 @@ export interface ContentCardProps {
   outline?: string;
   mentionCount?: number;
   relevanceScore?: number;
+  relevanceScale?: number | null;
   status?: string;
   createdAt?: string | null;
+  editing?: boolean;
   onApprove?: React.MouseEventHandler<HTMLButtonElement>;
   onDiscard?: React.MouseEventHandler<HTMLButtonElement>;
   /** Slot de ação renderizado dentro do card (ex.: botão de projeto). */
@@ -50,8 +52,10 @@ export function ContentCard({
   outline,
   mentionCount = 0,
   relevanceScore = 0,
+  relevanceScale,
   status = "sugerido",
   createdAt,
+  editing = false,
   onApprove,
   onDiscard,
   action,
@@ -64,16 +68,16 @@ export function ContentCard({
 }: ContentCardProps) {
   const p = P[platform] || P.artigo;
   const sub = subtype?.trim();
-  // relevanceScore comes through as 0-100 from the generator; older rows may be
-  // 0-1. Normalise so we never render "9800%".
-  const relevancePct = relevanceScore <= 1 ? Math.round(relevanceScore * 100) : Math.round(relevanceScore);
+  const relevance = relevanceScale === 1 || relevanceScale === 100
+    ? `${Number((100 * relevanceScore / relevanceScale).toFixed(2))}%`
+    : `${relevanceScore.toLocaleString("pt-BR")} (escala legada)`;
   const enrichment = useEnrichment();
   const interesting = enrichment && sourceId ? enrichment.isInteresting("content", sourceId) : false;
   const formattedDate = createdAt
     ? new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric" }).format(new Date(createdAt))
     : "não informada";
   const handleCardClick = () => {
-    if (enrichment && sourceId) {
+    if (!editing && enrichment && sourceId) {
       enrichment.openEnrichment("content", sourceId, {
         title: title ?? "",
         originalText: enrichText ?? theme ?? "",
@@ -88,25 +92,25 @@ export function ContentCard({
   let primaryAction: React.ReactNode = null;
   if (status === "sugerido" && onApprove) {
     primaryAction = (
-      <Button size="sm" icon="check" onClick={(event) => { event.stopPropagation(); onApprove(event); }}>
+      <Button disabled={editing} size="sm" icon="check" onClick={(event) => { event.stopPropagation(); onApprove(event); }}>
         Gerar rascunho
       </Button>
     );
   } else if (status === "rascunho" && onApprove) {
     primaryAction = (
-      <Button size="sm" variant="outline" onClick={(event) => { event.stopPropagation(); onApprove(event); }}>
+      <Button disabled={editing} size="sm" variant="outline" onClick={(event) => { event.stopPropagation(); onApprove(event); }}>
         Enviar para revisão
       </Button>
     );
   } else if (status === "em_revisao" && onApprove) {
     primaryAction = (
-      <Button size="sm" icon="check" onClick={(event) => { event.stopPropagation(); onApprove(event); }}>
+      <Button disabled={editing} size="sm" icon="check" onClick={(event) => { event.stopPropagation(); onApprove(event); }}>
         Aprovar
       </Button>
     );
   } else if (status === "aprovado" && onApprove) {
     primaryAction = (
-      <Button size="sm" variant="outline" icon="check" onClick={(event) => { event.stopPropagation(); onApprove(event); }}>
+      <Button disabled={editing} size="sm" variant="outline" icon="check" onClick={(event) => { event.stopPropagation(); onApprove(event); }}>
         Marcar como publicado
       </Button>
     );
@@ -132,20 +136,21 @@ export function ContentCard({
         </span>
       </div>
       <h2 className="pgm-content-card__title">
-        {enrichment && sourceId ? <button type="button" onClick={(event) => { event.stopPropagation(); handleCardClick(); }} style={{ all: "unset", cursor: "pointer" }} className="pgm-card-title-button" aria-label={`Abrir conteúdo: ${title || "Sem título"}`}>{title}</button> : title}
+        {enrichment && sourceId ? <button type="button" disabled={editing} onClick={(event) => { event.stopPropagation(); handleCardClick(); }} style={{ all: "unset", cursor: "pointer" }} className="pgm-card-title-button" aria-label={`Abrir conteúdo: ${title || "Sem título"}`}>{title}</button> : title}
       </h2>
       <p className="pgm-content-card__theme">{theme}</p>
       <div className="pgm-content-card__stats">
-        <span>Mencionado {mentionCount}x</span>
-        <span>Relevância: {relevancePct}%</span>
+        <span>{mentionCount ? `${mentionCount} ${mentionCount === 1 ? "conversa com trecho" : "conversas com trechos"}` : "Sem trecho de origem"}</span>
+        <span>Relevância: {relevance}</span>
         <span>Data: {formattedDate}</span>
       </div>
+      {editing && <p role="status">Salve ou descarte a edição local antes de mudar a etapa.</p>}
       {primaryAction || action || canDiscard ? (
         <div className="pgm-content-card__actions">
           {primaryAction}
           {action}
           {canDiscard ? (
-            <Button size="sm" variant="ghost" icon="trash-2" onClick={(event) => { event.stopPropagation(); onDiscard?.(event); }}>
+            <Button disabled={editing} size="sm" variant="ghost" icon="trash-2" onClick={(event) => { event.stopPropagation(); onDiscard?.(event); }}>
               Descartar
             </Button>
           ) : null}

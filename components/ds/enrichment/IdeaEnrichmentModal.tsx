@@ -1,9 +1,11 @@
 "use client";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSWRConfig } from "swr";
+import { fetchJson } from "@/lib/http";
 import { useRouter } from "next/navigation";
-import { Button } from "../Button";
-import { Icon } from "../Icon";
-import type { EnrichmentSourceType, IdeaData } from "./useEnrichment";
+import { Button } from "@/components/ds/Button";
+import { Icon } from "@/components/ds/Icon";
+import type { EnrichmentSourceType, IdeaData } from "@/components/ds/enrichment/useEnrichment";
 import { createEnrichmentAutosave } from "@/components/ds/enrichment/enrichment-autosave";
 import { useModalDialog } from "@/hooks/use-modal-dialog";
 import { formatCalendarDate } from "@/lib/presentation/calendar-date";
@@ -13,7 +15,7 @@ interface ReferenceItem {
   kind: "link" | "image";
   title: string | null;
   url: string;
-  storagePath: string | null;
+  state: "ready" | "pending" | "removing";
 }
 
 // Conversa que originou a ideia (novo negócio ou conteúdo), com o trecho que a
@@ -26,9 +28,18 @@ interface IdeaSource {
   excerpt: string | null;
   /** `true` só quando o trecho é fala transcrita — o que autoriza as aspas. */
   fromTranscription?: boolean;
+  speaker?: string;
+  inferredSide?: string;
+}
+
+interface Article {
+  draft: string | null;
+  version: number;
+  status: string;
 }
 
 interface EnrichmentData {
+  version: number;
   id: string;
   interesting: boolean;
   notes: string | null;
@@ -130,6 +141,17 @@ export function IdeaEnrichmentModal(props: Props) {
 function EnrichmentEditor({ sourceType, sourceId, idea, onClose, onSaved, onIdeaGenerated }: Props) {
   const router = useRouter();
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const [sourcesFailed, setSourcesFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [sourcesAttempt, setSourcesAttempt] = useState(0);
+  const [legacyText, setLegacyText] = useState<string | null>(null);
+  const [protectedDraft, setProtectedDraft] = useState(false);
+  const imageInput = useRef<HTMLInputElement>(null);
+  const version = useRef(0);
+  const article = useRef<Article | null>(null);
+  const { mutate } = useSWRConfig();
   const [error, setError] = useState<string | null>(null);
   const [interesting, setInteresting] = useState(false);
   const [notes, setNotes] = useState("");
@@ -146,19 +168,35 @@ function EnrichmentEditor({ sourceType, sourceId, idea, onClose, onSaved, onIdea
   const [marking, setMarking] = useState(false);
 
   const put = useCallback(async (patch: Record<string, unknown>) => {
-    const res = await fetch("/api/enrichment", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sourceType, sourceId, ...patch }),
-    });
-    if (!res.ok) {
-      const body = await res.json().catch(() => null);
-      throw new Error(body?.error || `Falha ao salvar (HTTP ${res.status}).`);
+    const next = { ...patch };
+    if (sourceType === "content" && typeof next.textOverride === "string") {
+      const current = article.current;
+      if (!current) throw new Error("Carregue o conteúdo antes de editar.");
+      if (next.textOverride !== current.draft) {
+        const response = await fetchJson<{ data: Article }>(`/api/contents/${encodeURIComponent(sourceId)}`, {
+          method: "PATCH", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ draft: next.textOverride, expectedVersion: current.version, newDraft: true }),
+        });
+        article.current = response.data;
+        void mutate(key => typeof key === "string" && key.startsWith("/api/contents?"));
+      }
+      delete next.textOverride;
     }
+    if (Object.keys(next).length) {
+      const result = await fetchJson<{ data: EnrichmentData }>("/api/enrichment", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sourceType, sourceId, expectedVersion: version.current, ...next }),
+      });
+      if ("notes" in next || "textOverride" in next) version.current = result.data.version;
+    }
+    setSaveFailed(false);
+    setError(null);
     onSaved();
-  }, [sourceType, sourceId, onSaved]);
+  }, [sourceType, sourceId, onSaved, mutate]);
 
   const reportSaveError = useCallback((err: unknown) => {
+    setSaveFailed(true);
     setError(err instanceof Error ? err.message : "Falha ao salvar. Verifique a conexão.");
   }, []);
   const autosave = useMemo(
@@ -178,21 +216,34 @@ function EnrichmentEditor({ sourceType, sourceId, idea, onClose, onSaved, onIdea
       let override: string | null = null;
       let loaded = false;
       try {
-        const res = await fetch(
-          `/api/enrichment?sourceType=${sourceType}&sourceId=${encodeURIComponent(sourceId)}`
-        );
-        if (!res.ok) throw new Error("Não foi possível carregar o enriquecimento.");
-        const body = (await res.json()) as { data: EnrichmentData | null };
+        const [body, detail] = await Promise.all([
+          fetchJson<{ data: EnrichmentData | null }>(`/api/enrichment?editing=true&sourceType=${sourceType}&sourceId=${encodeURIComponent(sourceId)}`),
+          sourceType === "content"
+            ? fetchJson<{ data: Article }>(`/api/contents/${encodeURIComponent(sourceId)}`)
+            : null,
+        ]);
         if (!alive) return;
+        if (sourceType === "content" && !Number.isSafeInteger(detail?.data.version)) throw new Error("Versão ausente");
         loaded = true;
         if (body.data) {
+          version.current = body.data.version;
           setInteresting(body.data.interesting);
           setNotes(body.data.notes ?? "");
           setRefs(body.data.references || []);
           override = body.data.textOverride;
         }
+        if (detail) {
+          article.current = detail.data;
+          setText(detail.data.draft ?? "");
+          setProtectedDraft(["aprovado", "publicado"].includes(detail.data.status));
+          setLegacyText(override !== detail.data.draft ? override : null);
+          return;
+        }
       } catch {
-        if (alive) setError("Não foi possível carregar o enriquecimento.");
+        if (alive) {
+          setError("Não foi possível carregar o enriquecimento.");
+          setLoadFailed(true);
+        }
       } finally {
         if (alive) setLoading(false);
       }
@@ -233,14 +284,12 @@ function EnrichmentEditor({ sourceType, sourceId, idea, onClose, onSaved, onIdea
         }
         return;
       }
-      // Conteúdo: o artigo em si é o rascunho; o tema é só o fallback enquanto
-      // o rascunho não foi gerado.
-      setText(idea.draft?.trim() || idea.originalText);
+      setText(idea.originalText);
     })();
     return () => {
       alive = false;
     };
-  }, [sourceType, sourceId, idea.originalText, idea.generatedIdea, idea.draft, onIdeaGenerated]);
+  }, [sourceType, sourceId, idea.originalText, idea.generatedIdea, attempt, onIdeaGenerated]);
 
   // Conversas que originaram a ideia. Busca independente do enriquecimento:
   // falhar aqui não deve impedir o resto do modal. Insights não têm origem
@@ -258,15 +307,16 @@ function EnrichmentEditor({ sourceType, sourceId, idea, onClose, onSaved, onIdea
       try {
         const res = await fetch(`${base}/${encodeURIComponent(sourceId)}/sources`);
         const body = (await res.json()) as { data?: IdeaSource[] };
-        if (alive && body.data) setSources(body.data);
+        if (!res.ok || !Array.isArray(body.data)) throw new Error("Falha nas fontes");
+        if (alive) { setSources(body.data); setSourcesFailed(false); }
       } catch {
-        // Silencioso: a justificativa é complementar.
+        if (alive) setSourcesFailed(true);
       }
     })();
     return () => {
       alive = false;
     };
-  }, [sourceType, sourceId]);
+  }, [sourceType, sourceId, sourcesAttempt]);
 
   // Fecha o modal garantindo a persistência do que estava pendente.
   const handleClose = async () => {
@@ -275,6 +325,23 @@ function EnrichmentEditor({ sourceType, sourceId, idea, onClose, onSaved, onIdea
     try {
       await autosave.flush();
       onClose();
+    } catch (err) {
+      reportSaveError(err);
+    } finally {
+      setClosing(false);
+    }
+  };
+
+  const followSource = async (event: React.MouseEvent<HTMLAnchorElement>) => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (busy || closing || marking) return;
+    const destination = event.currentTarget.pathname;
+    setClosing(true);
+    try {
+      await autosave.flush();
+      onClose();
+      router.push(destination);
     } catch (err) {
       reportSaveError(err);
     } finally {
@@ -294,6 +361,7 @@ function EnrichmentEditor({ sourceType, sourceId, idea, onClose, onSaved, onIdea
     setMarking(true);
     setInteresting(next);
     try {
+      await autosave.flush();
       await put({ interesting: next });
     } catch (err) {
       setInteresting(!next);
@@ -321,11 +389,14 @@ function EnrichmentEditor({ sourceType, sourceId, idea, onClose, onSaved, onIdea
       const body = (await res.json()) as { data?: ReferenceItem; error?: string };
       if (body.data) {
         setRefs((r) => [...r, body.data as ReferenceItem]);
+        onSaved();
         setLinkTitle("");
         setLinkUrl("");
       } else {
         setError(body.error || "Falha ao adicionar link.");
       }
+    } catch {
+      setError("Não foi possível adicionar o link.");
     } finally {
       setBusy(false);
     }
@@ -342,81 +413,44 @@ function EnrichmentEditor({ sourceType, sourceId, idea, onClose, onSaved, onIdea
     }
     setBusy(true);
     try {
-      const up = await fetch("/api/enrichment/upload", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sourceType, sourceId, filename: file.name, contentType: file.type }),
-      });
-      const upBody = (await up.json()) as {
-        data?: { signedUrl: string; path: string; publicUrl: string };
-        error?: string;
-      };
-      if (!upBody.data) {
-        setError(upBody.error || "Falha ao preparar upload.");
-        return;
-      }
-      // Upload direto ao Storage via signedUrl.
-      const putRes = await fetch(upBody.data.signedUrl, {
-        method: "PUT",
-        headers: { "Content-Type": file.type },
-        body: file,
-      });
-      if (!putRes.ok) {
-        setError("Falha no upload da imagem.");
-        return;
-      }
-      const refRes = await fetch("/api/enrichment/reference", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sourceType,
-          sourceId,
-          kind: "image",
-          title: file.name,
-          url: upBody.data.publicUrl,
-          storagePath: upBody.data.path,
-        }),
-      });
-      const refBody = (await refRes.json()) as { data?: ReferenceItem };
-      if (refBody.data) setRefs((r) => [...r, refBody.data as ReferenceItem]);
+      const form = new FormData();
+      form.append("sourceType", sourceType);
+      form.append("sourceId", sourceId);
+      form.append("file", file);
+      const { data } = await fetchJson<{ data: ReferenceItem }>("/api/enrichment/upload", { method: "POST", body: form });
+      setRefs(current => [...current, data]);
+      setError(null);
+      onSaved();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Falha ao enviar a imagem.");
     } finally {
       setBusy(false);
     }
   };
 
-  const removeRef = async (id: string) => {
-    const res = await fetch(`/api/enrichment/reference?id=${id}`, { method: "DELETE" });
-    if (res.ok) setRefs((r) => r.filter((x) => x.id !== id));
-    else setError("Falha ao remover referência.");
+  const changeRef = async (id: string, method: "DELETE" | "PATCH") => {
+    if (busy || closing) return;
+    setBusy(true);
+    try {
+      await fetchJson(`/api/enrichment/reference?id=${encodeURIComponent(id)}`, { method });
+      setRefs(current => method === "DELETE"
+        ? current.filter(ref => ref.id !== id)
+        : current.map(ref => ref.id === id ? { ...ref, state: "ready" } : ref));
+      setError(null);
+      onSaved();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Falha ao atualizar a referência.");
+    } finally {
+      setBusy(false);
+    }
   };
 
-  // Monta a descrição enriquecida e cria o projeto.
   const createProject = async () => {
     setBusy(true);
     try {
       await autosave.flush();
-      const parts = [text.trim()];
-      if (notes.trim()) parts.push(`\n\nObservações:\n${notes.trim()}`);
-      const links = refs.filter((r) => r.kind === "link");
-      if (links.length) {
-        parts.push(
-          "\n\nFontes/Referências:\n" +
-            links.map((l) => `- ${l.title ? l.title + ": " : ""}${l.url}`).join("\n")
-        );
-      }
-      const description = parts.join("");
-      const existing = await fetch(
-        `/api/projects?sourceType=${sourceType}&sourceId=${encodeURIComponent(sourceId)}&limit=1`
-      );
-      if (existing.ok) {
-        const ex = await existing.json();
-        const found = ex?.data?.[0];
-        if (found?.id) {
-          onClose();
-          router.push(`/projetos/${found.id}`);
-          return;
-        }
-      }
+      // Mesma descrição do cartão. Não enviar notas, links ou texto privado.
+      const description = sourceType === "content" ? idea.originalText : idea.pain;
       const res = await fetch("/api/projects", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -460,21 +494,22 @@ function EnrichmentEditor({ sourceType, sourceId, idea, onClose, onSaved, onIdea
         onClick={(e) => e.stopPropagation()}
         style={{
           maxHeight: "90vh",
+          minWidth: 0, maxWidth: "100%",
           overflowY: "auto",
           display: "flex",
           flexDirection: "column",
           gap: 16,
         }}
       >
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
-          <h2 id="enrichment-dialog-title" style={{ font: "400 20px/28px var(--fontFamily)", margin: 0 }}>{idea.title}</h2>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
+          <h2 id="enrichment-dialog-title" style={{ font: "400 20px/28px var(--fontFamily)", overflowWrap: "anywhere", margin: 0 }}>{idea.title}</h2>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Button
               variant={interesting ? "primary" : "outline"}
               size="sm"
               icon="star"
               onClick={toggleInteresting}
-              disabled={loading || closing || marking || busy}
+              disabled={loading || loadFailed || closing || marking || busy}
               title={interesting ? "Remover de interessantes" : "Marcar como interessante"}
             >
               {interesting ? "Interessante" : "Marcar"}
@@ -491,8 +526,17 @@ function EnrichmentEditor({ sourceType, sourceId, idea, onClose, onSaved, onIdea
           </div>
         ) : null}
 
+        {saveFailed ? <Button variant="outline" onClick={async () => {
+          setClosing(true);
+          await autosave.discard();
+          onClose();
+        }} disabled={closing || busy || marking}>Descartar alterações não salvas e fechar</Button> : null}
         {loading ? (
           <p style={{ color: "var(--color-muted-foreground)" }}>Carregando…</p>
+        ) : loadFailed ? (
+          <Button variant="outline" onClick={() => {
+            setLoading(true); setLoadFailed(false); setError(null); setAttempt(n => n + 1);
+          }}>Tentar carregar novamente</Button>
         ) : (
           <>
             {sourceType === "opportunity" && (idea.pain || idea.context) ? (
@@ -514,6 +558,9 @@ function EnrichmentEditor({ sourceType, sourceId, idea, onClose, onSaved, onIdea
 
             {sourceType === "content" ? <ContentDetails idea={idea} /> : null}
 
+            {sourcesFailed ? <div role="alert">Não foi possível consultar as fontes.
+              <Button variant="link" onClick={() => setSourcesAttempt(n => n + 1)}>Tentar novamente</Button>
+            </div> : null}
             {sources.length ? (
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 <span className="ds-label">
@@ -539,7 +586,7 @@ function EnrichmentEditor({ sourceType, sourceId, idea, onClose, onSaved, onIdea
                     <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
                       {s.conversationId ? (
                         <a
-                          href={`/conversas/${s.conversationId}`}
+                          href={`/conversas/${encodeURIComponent(s.conversationId)}`} onClick={followSource}
                           style={{ color: "var(--textLink)", font: "500 14px/20px var(--font-sans)" }}
                         >
                           {s.conversationTitle || "Conversa sem título"}
@@ -577,7 +624,13 @@ function EnrichmentEditor({ sourceType, sourceId, idea, onClose, onSaved, onIdea
                         }}
                       >
                         {s.fromTranscription ? (
-                          `“${s.excerpt}”`
+                          <>
+                            <span style={{ display: "block", fontSize: 12 }}>
+                              Transcrição · {s.speaker || "Falante não confirmado"}
+                              {s.inferredSide && s.inferredSide !== "indeterminado" ? ` · ${s.inferredSide} (estimativa da IA)` : ""}
+                            </span>
+                            “{s.excerpt}”
+                          </>
                         ) : (
                           <>
                             <span
@@ -590,7 +643,7 @@ function EnrichmentEditor({ sourceType, sourceId, idea, onClose, onSaved, onIdea
                                 marginBottom: 2,
                               }}
                             >
-                              Origem não confirmada — pode ser resumo, não fala
+                              Síntese sem citação confirmada
                             </span>
                             {s.excerpt}
                           </>
@@ -604,7 +657,7 @@ function EnrichmentEditor({ sourceType, sourceId, idea, onClose, onSaved, onIdea
                       <span style={{ fontSize: 13, color: "var(--color-muted-foreground)" }}>
                         Gerada antes do registro de trechos —{" "}
                         {s.conversationId ? (
-                          <a href={`/conversas/${s.conversationId}`} style={{ color: "var(--textLink)" }}>
+                          <a href={`/conversas/${encodeURIComponent(s.conversationId)}`} onClick={followSource} style={{ color: "var(--textLink)" }}>
                             abrir a conversa
                           </a>
                         ) : (
@@ -618,6 +671,17 @@ function EnrichmentEditor({ sourceType, sourceId, idea, onClose, onSaved, onIdea
               </div>
             ) : null}
 
+            {legacyText != null && legacyText !== text ? <details>
+              <summary>Cópia antiga do modal, preservada para comparação</summary>
+              <p style={{ whiteSpace: "pre-wrap" }}>{legacyText || "(texto vazio)"}</p>
+              <Button variant="outline" size="sm" disabled={closing || busy || protectedDraft || textEdited}
+                onClick={() => { setText(legacyText); setTextEdited(true); autosave.schedule({ textOverride: legacyText }); }}>
+                Usar cópia antiga como rascunho
+              </Button>
+            </details> : null}
+            {protectedDraft ? <Button variant="outline" onClick={() => setProtectedDraft(false)}>
+              Iniciar novo rascunho e manter a versão aprovada
+            </Button> : null}
             <label className="ds-label" htmlFor="enrichment-text">
               {sourceType === "content" ? "Texto do artigo" : "Texto gerado"}{" "}
               {generatingIdea ? "(gerando…)" : textEdited ? "(editado)" : ""}
@@ -625,7 +689,7 @@ function EnrichmentEditor({ sourceType, sourceId, idea, onClose, onSaved, onIdea
             <textarea
               id="enrichment-text"
               value={text}
-              disabled={generatingIdea || closing || busy}
+              disabled={protectedDraft || generatingIdea || closing || busy}
               placeholder={generatingIdea ? "Gerando a ideia a partir da dor e do contexto…" : undefined}
               onChange={(e) => {
                 setText(e.target.value);
@@ -658,15 +722,15 @@ function EnrichmentEditor({ sourceType, sourceId, idea, onClose, onSaved, onIdea
                   <a href={r.url} target="_blank" rel="noreferrer" style={{ flex: 1, color: "var(--textLink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {r.title || r.url}
                   </a>
-                  <button type="button" onClick={() => removeRef(r.id)} title="Remover" style={{ background: "none", border: "none", cursor: "pointer" }}>
+                  <button type="button" disabled={busy || closing} onClick={() => changeRef(r.id, "DELETE")} title="Remover" style={{ background: "none", border: "none", cursor: "pointer" }}>
                     <Icon name="x" size={14} />
                   </button>
                 </div>
               ))}
-              <div style={{ display: "flex", gap: 8 }}>
-                <input value={linkTitle} onChange={(e) => setLinkTitle(e.target.value)} placeholder="Título (opcional)" style={{ width: 180, padding: 6, borderRadius: 5, border: "1px solid var(--color-border)", background: "var(--background)", color: "var(--textPrimary)" }} />
-                <input value={linkUrl} onChange={(e) => setLinkUrl(e.target.value)} placeholder="https://…" style={{ flex: 1, padding: 6, borderRadius: 5, border: "1px solid var(--color-border)", background: "var(--background)", color: "var(--textPrimary)" }} />
-                <Button size="sm" variant="outline" icon="add-more" onClick={addLink} disabled={busy || !linkUrl.trim()}>Adicionar</Button>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                <input aria-label="Título do link" value={linkTitle} onChange={(e) => setLinkTitle(e.target.value)} placeholder="Título (opcional)" style={{ width: 155, maxWidth: "100%", padding: 6, borderRadius: 5, border: "1px solid var(--color-border)", background: "var(--background)", color: "var(--textPrimary)" }} />
+                <input aria-label="Endereço do link" value={linkUrl} onChange={(e) => setLinkUrl(e.target.value)} placeholder="https://…" style={{ flex: 1, minWidth: 140, maxWidth: "100%", padding: 6, borderRadius: 5, border: "1px solid var(--color-border)", background: "var(--background)", color: "var(--textPrimary)" }} />
+                <Button size="sm" variant="outline" icon="add-more" onClick={addLink} disabled={busy || closing || !linkUrl.trim()}>Adicionar</Button>
               </div>
             </div>
 
@@ -674,22 +738,29 @@ function EnrichmentEditor({ sourceType, sourceId, idea, onClose, onSaved, onIdea
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
               {refs.filter((r) => r.kind === "image").map((r) => (
                 <div key={r.id} style={{ position: "relative" }}>
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={r.url} alt={r.title || "imagem"} style={{ width: 96, height: 96, objectFit: "cover", borderRadius: 6, border: "1px solid var(--color-border)" }} />
-                  <button type="button" onClick={() => removeRef(r.id)} title="Remover" style={{ position: "absolute", top: 2, right: 2, background: "var(--backgroundContainer)", border: "1px solid var(--color-border)", borderRadius: 999, cursor: "pointer", padding: 2 }}>
+                  {r.state === "pending" ? <Button variant="outline" disabled={busy || closing}
+                    onClick={() => changeRef(r.id, "PATCH")}>Recuperar {r.title || "envio pendente"}</Button>
+                  : r.state === "removing" ? <span>Limpeza pendente — tente remover novamente</span>
+                  : (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img src={r.url} alt={r.title || "imagem"} style={{ width: 96, height: 96, objectFit: "cover", borderRadius: 6, border: "1px solid var(--color-border)" }} />)}
+                  <button type="button" disabled={busy || closing} onClick={() => changeRef(r.id, "DELETE")} title="Remover" style={{ position: r.state === "ready" ? "absolute" : "relative", top: 2, right: 2, background: "var(--backgroundContainer)", border: "1px solid var(--color-border)", borderRadius: 999, cursor: "pointer", padding: 2 }}>
                     <Icon name="x" size={12} />
                   </button>
                 </div>
               ))}
-              <label style={{ width: 96, height: 96, display: "flex", alignItems: "center", justifyContent: "center", border: "1px dashed var(--color-border)", borderRadius: 6, cursor: "pointer" }}>
+              <button type="button" aria-label="Adicionar imagem" disabled={busy || closing}
+                onClick={() => imageInput.current?.click()}
+                style={{ width: 96, height: 96, display: "flex", alignItems: "center", justifyContent: "center", background: "transparent", border: "1px dashed var(--color-border)", borderRadius: 6, cursor: "pointer" }}>
                 <Icon name="add-more" size={20} color="var(--color-muted-foreground)" />
-                <input type="file" accept="image/*" style={{ display: "none" }} disabled={busy} onChange={(e) => { const f = e.target.files?.[0]; if (f) addImage(f); e.target.value = ""; }} />
-              </label>
+              </button>
+              <input ref={imageInput} type="file" accept={ALLOWED_IMG.join(",")} hidden disabled={busy || closing}
+                onChange={(e) => { const f = e.target.files?.[0]; if (f) void addImage(f); e.target.value = ""; }} />
             </div>
 
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 8, borderTop: "1px solid var(--color-border)" }}>
+            <div style={{ display: "flex", justifyContent: "flex-end", flexWrap: "wrap", gap: 8, paddingTop: 8, borderTop: "1px solid var(--color-border)" }}>
               <Button variant="outline" onClick={handleClose} disabled={closing || busy || marking}>{closing ? "Salvando…" : "Fechar"}</Button>
-              <Button variant="primary" icon="layout-dashboard" iconSpin={busy} onClick={createProject} disabled={busy || closing || marking || generatingIdea}>Criar Projeto</Button>
+              <Button variant="primary" icon="layout-dashboard" iconSpin={busy} onClick={createProject} disabled={busy || closing || marking || generatingIdea}>Abrir ou criar projeto</Button>
             </div>
           </>
         )}

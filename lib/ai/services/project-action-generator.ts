@@ -1,5 +1,5 @@
 import { generateObject } from 'ai';
-import { anthropic, DEFAULT_MODEL, RETRY_CONFIG } from '../client';
+import { azure, DEFAULT_MODEL, RETRY_CONFIG } from '@/lib/ai/client';
 import {
   projectActionSchema,
   ProjectActionResult,
@@ -7,7 +7,7 @@ import {
   ProjectContext,
   ACTION_SYSTEM_PROMPTS,
   createProjectActionPrompt,
-} from '../prompts/project-actions';
+} from '@/lib/ai/prompts/project-actions';
 
 type GenerateResult =
   | {
@@ -41,7 +41,7 @@ export async function generateProjectTasks(
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
       const { object } = await generateObject({
-        model: anthropic(DEFAULT_MODEL),
+        model: azure(DEFAULT_MODEL),
         schema: projectActionSchema,
         system: ACTION_SYSTEM_PROMPTS[action],
         prompt: createProjectActionPrompt(action, context),
@@ -51,8 +51,8 @@ export async function generateProjectTasks(
         success: true,
         data: object,
       };
-    } catch (error) {
-      console.error(`Project action "${action}" attempt ${attempt + 1} failed:`, error);
+    } catch {
+      console.error(`Falha na ação ${action} do projeto, tentativa ${attempt + 1}.`);
 
       if (attempt < maxRetries) {
         const delay = getRetryDelay(attempt);
@@ -65,7 +65,7 @@ export async function generateProjectTasks(
   return {
     success: false,
     error: {
-      message: 'Failed to generate project tasks after retries',
+      message: 'Não foi possível gerar as tarefas do projeto.',
       code: 'GENERATION_FAILED',
     },
   };

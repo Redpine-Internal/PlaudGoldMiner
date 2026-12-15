@@ -1,3 +1,4 @@
+import type { ContentCard } from '@/lib/presentation/content-card';
 // Mappers puros: achatam as linhas cruas das tabelas dos agentes n8n nos "cards"
 // que a UI já consome. Sem I/O — testáveis sem banco. Leitura defensiva: campo
 // ausente nunca quebra (o formato exato do jsonb ainda não foi visto em produção).
@@ -19,25 +20,6 @@ export interface OpportunityCard {
   status: string;
   notes: string | null;
   tags: string | null;
-  conversationId: string | null;
-  conversationTitle?: string | null;
-  conversationDate?: string | null;
-  createdAt: string;
-}
-
-export interface ContentCard {
-  id: string;
-  title: string;
-  /** Formato do conteúdo: artigo | post | carrossel | roteiro (coluna legada `platform`). */
-  platform: string;
-  /** Variação livre dentro do formato (ex.: "LinkedIn"). Ausente nas fontes n8n. */
-  subtype?: string | null;
-  theme: string;
-  outline: string; // JSON: { body, hashtags, imagePrompt }
-  mentionCount: number;
-  relevanceScore: number;
-  status: string;
-  notes: string | null;
   conversationId: string | null;
   conversationTitle?: string | null;
   conversationDate?: string | null;

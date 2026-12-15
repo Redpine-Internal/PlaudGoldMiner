@@ -265,12 +265,12 @@ try {
   });
   await scenario('conteúdo persiste notas/rascunho/status e lista devolve o rascunho', async () => {
     const draft = `${prefix} texto de rascunho`;
-    status(await call(contentDetail.PATCH, 'PATCH', `/api/contents/${contentId}`, { notes: 'Nota sintética', draft, status: 'rascunho' }, contentId), 200);
+    status(await call(contentDetail.PATCH, 'PATCH', `/api/contents/${contentId}`, { notes: 'Nota sintética', draft, status: 'rascunho', expectedVersion: 0 }, contentId), 200);
     const { rows: [saved] } = await pool.query('SELECT notes, draft, status FROM app_contents WHERE id = $1', [contentId]);
     assert.deepEqual(saved, { notes: 'Nota sintética', draft, status: 'rascunho' });
     const list = await call<Content[]>(contentList.GET, 'GET', `/api/contents?search=${encodeURIComponent(prefix)}`);
     assert.equal(list.body.data[0].draft, draft);
-    status(await call(contentDetail.PATCH, 'PATCH', `/api/contents/${contentId}`, { notes: '', status: 'aprovado' }, contentId), 200);
+    status(await call(contentDetail.PATCH, 'PATCH', `/api/contents/${contentId}`, { notes: '', status: 'aprovado', expectedVersion: 1 }, contentId), 200);
     const detail = await call<Content>(contentDetail.GET, 'GET', `/api/contents/${contentId}`, undefined, contentId);
     assert.equal(detail.body.data.notes, '');
     assert.equal(detail.body.data.status, 'aprovado');
@@ -279,7 +279,7 @@ try {
     status(await call(contentDetail.PATCH, 'PATCH', `/api/contents/${contentId}`, { status: 'inválido' }, contentId), 400);
     status(await call(contentDetail.PATCH, 'PATCH', `/api/contents/${contentId}`, {}, contentId), 400);
     status(await call(contentDetail.GET, 'GET', `/api/contents/${missingId}`), 404);
-    status(await call(contentDetail.PATCH, 'PATCH', `/api/contents/${missingId}`, { notes: 'não deve persistir' }), 404);
+    status(await call(contentDetail.PATCH, 'PATCH', `/api/contents/${missingId}`, { notes: 'não deve persistir', expectedVersion: 0 }, missingId), 404);
   });
 
   const source = { sourceType: 'content', sourceId: contentId };
@@ -288,12 +288,12 @@ try {
     const empty = await call<Enrichment | null>(enrichment.GET, 'GET', enrichmentPath);
     status(empty, 200);
     assert.equal(empty.body.data, null);
-    status(await call(enrichment.PUT, 'PUT', '/api/enrichment', { ...source, notes: `${prefix} nota`, textOverride: `${prefix} texto`, interesting: true }), 200);
+    status(await call(enrichment.PUT, 'PUT', '/api/enrichment', { ...source, notes: `${prefix} nota`, expectedVersion: 0, interesting: true }), 200);
     const saved = await call<Enrichment>(enrichment.GET, 'GET', enrichmentPath);
     status(saved, 200);
     assert.equal(saved.body.data.notes, `${prefix} nota`);
     assert.equal(saved.body.data.interesting, true);
-    assert.equal(saved.body.data.textOverride, `${prefix} texto`);
+    assert.equal(saved.body.data.textOverride, null);
     const favorites = await call<Array<{ sourceId: string }>>(interesting.GET, 'GET', '/api/enrichment/interesting');
     status(favorites, 200);
     assert.ok(favorites.body.data.some((item) => item.sourceId === contentId));
@@ -311,15 +311,15 @@ try {
     assert.equal(after.body.data.references.length, 0);
   });
   await scenario('enriquecimento limpa textos e desfavorita preservando os demais campos', async () => {
-    status(await call(enrichment.PUT, 'PUT', '/api/enrichment', { ...source, notes: '' }), 200);
+    status(await call(enrichment.PUT, 'PUT', '/api/enrichment', { ...source, notes: '', expectedVersion: 1 }), 200);
     const partial = await call<Enrichment>(enrichment.GET, 'GET', enrichmentPath);
     assert.equal(partial.body.data.notes, '');
     assert.equal(partial.body.data.interesting, true);
-    assert.equal(partial.body.data.textOverride, `${prefix} texto`);
-    status(await call(enrichment.PUT, 'PUT', '/api/enrichment', { ...source, interesting: false, textOverride: '' }), 200);
+    assert.equal(partial.body.data.textOverride, null);
+    status(await call(enrichment.PUT, 'PUT', '/api/enrichment', { ...source, interesting: false }), 200);
     const saved = await call<Enrichment>(enrichment.GET, 'GET', enrichmentPath);
     assert.equal(saved.body.data.interesting, false);
-    assert.equal(saved.body.data.textOverride, '');
+    assert.equal(saved.body.data.textOverride, null);
     const favorites = await call<Array<{ sourceId: string }>>(interesting.GET, 'GET', '/api/enrichment/interesting');
     assert.ok(!favorites.body.data.some((item) => item.sourceId === contentId));
   });
@@ -331,7 +331,7 @@ try {
     status(await call(reference.DELETE, 'DELETE', `/api/enrichment/reference?id=${missingId}`), 404);
   });
   await scenario('conteúdo pode ser descartado', async () => {
-    status(await call(contentDetail.PATCH, 'PATCH', `/api/contents/${contentId}`, { status: 'descartado' }, contentId), 200);
+    status(await call(contentDetail.PATCH, 'PATCH', `/api/contents/${contentId}`, { status: 'descartado', expectedVersion: 2 }, contentId), 200);
     const result = await call<Content>(contentDetail.GET, 'GET', `/api/contents/${contentId}`, undefined, contentId);
     assert.equal(result.body.data.status, 'descartado');
   });

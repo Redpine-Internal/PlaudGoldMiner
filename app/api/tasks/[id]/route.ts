@@ -50,8 +50,8 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     );
     if (!result.rowCount) return NextResponse.json({ error: 'Task not found' }, { status: 404 });
     return NextResponse.json({ data: toTask(result.rows[0]) });
-  } catch (error) {
-    console.error('Error updating project task:', error);
+  } catch {
+    console.error('Error updating project task:');
     return NextResponse.json({ error: 'Failed to update project task' }, { status: 500 });
   }
 }
@@ -62,8 +62,8 @@ export async function DELETE(_request: NextRequest, { params }: { params: Promis
     const result = await pool.query('DELETE FROM app_project_tasks WHERE id = $1 RETURNING id', [id]);
     if (!result.rowCount) return NextResponse.json({ error: 'Task not found' }, { status: 404 });
     return NextResponse.json({ data: { id } });
-  } catch (error) {
-    console.error('Error deleting project task:', error);
+  } catch {
+    console.error('Error deleting project task:');
     return NextResponse.json({ error: 'Failed to delete project task' }, { status: 500 });
   }
 }

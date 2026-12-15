@@ -8,7 +8,7 @@ import { db } from '@/lib/db';
 import { conversations } from '@/lib/db/schema';
 import { sql } from 'drizzle-orm';
 import { MiningConflict } from '@/lib/ai/mining-run';
-import { normalizePlaudFileId } from '@/lib/plaud/ingest';
+import { normalizePlaudFileId, plaudIdentity } from '@/lib/conversations/identity';
 import { isMiningEligibleConversationType } from '@/lib/conversations/classification';
 
 // Plaud recording ids are 32-hex; they don't exist in our DB until analyzed.
@@ -53,7 +53,7 @@ export async function POST(request: NextRequest) {
     const local = await db.transaction(async tx => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 42))`);
       const [existing] = await tx.select().from(conversations)
-        .where(sql`regexp_replace(${conversations.sourceFileId}, '^of_', '') = ${key}`).limit(1);
+        .where(plaudIdentity(key)).limit(1);
       if (existing) return { id: existing.id, existing };
       const id = crypto.randomUUID();
       await tx.insert(conversations).values({
@@ -72,7 +72,8 @@ export async function POST(request: NextRequest) {
       }, { status: 409 });
     }
 
-    const result = await analyzeConversation(local.existing, processTranscription, transcript, runId);
+    const text = local.existing.transcription?.trim() ? local.existing.transcription : transcript;
+    const result = await analyzeConversation(local.existing, processTranscription, text, runId);
     if (!result.success) {
       await markConversationError(local.existing);
       return Response.json({ error: result.error.message, code: result.error.code },

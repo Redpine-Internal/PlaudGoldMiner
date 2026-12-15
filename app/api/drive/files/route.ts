@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { auth } from '@/lib/auth/config';
+import { driveAccessToken } from '@/lib/auth/config';
 import { listDriveFiles } from '@/lib/drive/client';
 
 export async function GET(request: NextRequest) {
   try {
-    const session = await auth();
+    const token = await driveAccessToken();
+    if (token === null) return NextResponse.json({ error: 'Google Drive não configurado.' }, { status: 503 });
 
-    if (!session?.accessToken) {
+    if (!token) {
       return NextResponse.json(
         { error: 'Not authenticated with Google' },
         { status: 401 }
@@ -18,15 +19,15 @@ export async function GET(request: NextRequest) {
     const pageToken = searchParams.get('pageToken') || undefined;
     const folderId = searchParams.get('folderId') || undefined;
 
-    const result = await listDriveFiles(session.accessToken, {
+    const result = await listDriveFiles(token, {
       pageSize,
       pageToken,
       folderId,
     });
 
     return NextResponse.json(result);
-  } catch (error) {
-    console.error('Error listing Drive files:', error);
+  } catch {
+    console.error('Error listing Drive files');
     return NextResponse.json(
       { error: 'Failed to list Drive files' },
       { status: 500 }

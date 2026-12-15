@@ -11,7 +11,13 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Não foi possível encerrar sua sessão. Tente novamente.' }, { status: 502 });
     }
 
-    return NextResponse.redirect(new URL('/login', requestOrigin(request)), { status: 303 });
+    const response = NextResponse.redirect(new URL('/login', requestOrigin(request)), { status: 303 });
+    for (const { name } of request.cookies.getAll()) {
+      if (/^(?:__Secure-)?(?:authjs|next-auth)\.session-token(?:\.\d+)?$/.test(name)) {
+        response.cookies.set(name, '', { path: '/', secure: name.startsWith('__Secure-'), httpOnly: true, maxAge: 0 });
+      }
+    }
+    return response;
   } catch {
     return NextResponse.json({ error: 'Não foi possível encerrar sua sessão. Tente novamente.' }, { status: 500 });
   }

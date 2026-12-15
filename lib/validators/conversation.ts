@@ -1,12 +1,13 @@
 import { z } from 'zod';
 import { CONVERSATION_TYPE_VALUES } from '@/lib/conversations/classification';
 
+const conversationDate = z.union([z.string().trim().min(1), z.date()]).pipe(z.coerce.date());
 const conversationTypeSchema = z.enum(CONVERSATION_TYPE_VALUES);
 
 // Schema for creating a new conversation
 export const conversationCreateSchema = z.object({
-  title: z.string().min(1, 'Title is required').max(200, 'Title too long'),
-  date: z.coerce.date(),
+  title: z.string().trim().min(1, 'Title is required').max(200, 'Title too long'),
+  date: conversationDate,
   duration: z.string().optional(),
   type: conversationTypeSchema,
   transcription: z.string().optional(),
@@ -20,8 +21,8 @@ export const conversationCreateSchema = z.object({
 
 // Schema for updating a conversation (all fields optional)
 export const conversationUpdateSchema = z.object({
-  title: z.string().min(1).max(200).optional(),
-  date: z.coerce.date().optional(),
+  title: z.string().trim().min(1).max(200).optional(),
+  date: conversationDate.optional(),
   duration: z.string().optional(),
   type: conversationTypeSchema.optional(),
   status: z.enum(['pendente', 'processando', 'processado', 'erro']).optional(),

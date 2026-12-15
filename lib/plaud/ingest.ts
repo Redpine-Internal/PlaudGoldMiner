@@ -1,83 +1,121 @@
+import { createHash } from 'node:crypto';
+import { revision } from '@/lib/ai/mining-run';
 import { pool } from '@/lib/db';
-import { getFileContent, type PlaudFile } from '@/lib/plaud/client';
+import { getFileContent, type ArtifactState, type PlaudFile } from '@/lib/plaud/client';
+import { normalizePlaudFileId } from '@/lib/conversations/identity';
 import { detectPresentation } from '@/lib/conversations/presentation-detector';
 
+export { normalizePlaudFileId } from '@/lib/conversations/identity';
+
 export type IngestOutcome = 'created' | 'updated' | 'skipped';
+export type Artifact = keyof ArtifactState;
+type Checksums = Partial<Record<Artifact, string>>;
 
 export interface IngestResult {
   fileId: string;
   meetingId: string;
   outcome: IngestOutcome;
   reason?: string;
+  unavailable?: Artifact[];
+  recovered?: Artifact[];
+  preserved?: Artifact[];
 }
 
 export interface PlaudFileStageResult extends IngestResult {
   needsContent: boolean;
+  refresh?: boolean;
+  retry?: ArtifactState;
+  listedVersion?: string;
 }
 
-// Injeção de dependência para testar sem bater no Plaud real.
 export interface IngestDeps {
   getFileContent?: typeof getFileContent;
-  /** Na varredura, somente o estágio inicial pode criar as chaves previstas. */
   allowCreate?: boolean;
+  stage?: PlaudFileStageResult;
 }
 
-/**
- * Chave de idempotência da ingestão.
- *
- * Em setembro/2026 o Plaud passou a prefixar os ids de arquivo com `of_`. Como a
- * comparação era por igualdade de string, nenhum registro existente foi
- * reconhecido e uma única varredura recriou o acervo inteiro (314 conversas
- * duplicadas). O prefixo é wire format, não identidade: a chave é o id nu.
- *
- * Toda leitura e toda escrita de `metadata->>'plaud_file_id'` passa por aqui.
- */
-export function normalizePlaudFileId(id: string): string {
-  return id.replace(/^of_/, '');
+interface PlaudSync {
+  states: ArtifactState;
+  hashes: Checksums;
+  checkedAt: number;
+  version?: string;
+  failures: number;
 }
 
-/** Data do Plaud -> 'YYYY-MM-DD' (coluna meetings.meeting_date é DATE). null se inválida. */
-function toDateOnly(...candidates: string[]): string | null {
-  for (const c of candidates) {
-    const d = new Date(c);
-    if (!isNaN(d.getTime())) return d.toISOString().slice(0, 10);
-  }
-  return null;
+export interface StageRow {
+  id: string;
+  title: string;
+  meeting_date: string | null;
+  duration: string | null;
+  has_transcription: boolean;
+  header_hash: string | null;
+  sync: PlaudSync | null;
 }
 
-/**
- * Garante que toda gravação listada pelo Plaud exista no acervo, mesmo quando
- * o Plaud ainda não produziu a transcrição. O texto vazio é o estado pendente
- * compatível com a coluna NOT NULL de meetings; a UI o traduz para
- * "Aguardando transcrição do Plaud".
- */
+export const stageProjection = `m.id, m.title, m.meeting_date::text AS meeting_date,
+  m.metadata->>'duration' AS duration, m.metadata->>'plaud_header_hash' AS header_hash,
+  m.metadata->'plaud_sync' AS sync, m.transcription ~ '[^[:space:]]' AS has_transcription`;
+
+function digest(value: unknown) {
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex');
+}
+
+function header(file: PlaudFile) {
+  const title = file.name || 'Conversa do Plaud';
+  const date = [file.start_at, file.created_at].map(value => new Date(value))
+    .find(value => !isNaN(value.getTime()))?.toISOString().slice(0, 10) ?? null;
+  const duration = file.duration ?? null;
+  return { title, date, duration, hash: digest([title, date, String(duration ?? '')]) };
+}
+
+/** Sem prova da última importação, o cabeçalho existente pertence ao operador. */
+function canUpdateHeader(file: PlaudFile, row: StageRow) {
+  return row.header_hash && row.header_hash !== header(file).hash &&
+    row.header_hash === digest([row.title, row.meeting_date, String(row.duration ?? '')]);
+}
+
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** O inventário permite pular gravações conhecidas sem abrir uma transação por item. */
+export function planExisting(file: PlaudFile, row: StageRow): PlaudFileStageResult | null {
+  if (canUpdateHeader(file, row)) return null;
+  const last = row.sync;
+  const age = last ? Date.now() - last.checkedAt : Infinity;
+  const modified = Boolean(last && file.updated_at && file.updated_at !== last.version);
+  const retry = Boolean(last?.failures && last.failures < 3);
+  const refresh = !modified && !retry && row.has_transcription;
+  // Uma transcrição removida pelo operador é uma edição. Reconfira só na revisão periódica.
+  const cleared = !row.has_transcription && last?.hashes.transcript && !modified && !retry;
+  const coolingDown = Boolean(last && last.failures >= 3 && age < WEEK_MS && !modified);
+  return {
+    fileId: file.id, meetingId: row.id, outcome: 'skipped',
+    reason: row.has_transcription ? undefined : 'aguardando transcrição do Plaud',
+    needsContent: !coolingDown && ((!refresh && !cleared) || age >= WEEK_MS),
+    refresh, listedVersion: file.updated_at,
+    retry: retry && !modified && row.has_transcription ? last?.states : undefined,
+  };
+}
+
+/** Cadastra o identificador sob o mesmo bloqueio da análise manual. */
 export async function stagePlaudFile(
   file: PlaudFile,
   { allowCreate = true }: { allowCreate?: boolean } = {}
 ): Promise<PlaudFileStageResult> {
-  const title = file.name || 'Conversa do Plaud';
-  const meetingDate = toDateOnly(file.start_at || '', file.created_at || '');
-  const duration = file.duration ?? null;
-  const normalizedFileId = normalizePlaudFileId(file.id);
+  const { title, date, duration, hash } = header(file);
+  const key = normalizePlaudFileId(file.id);
   const client = await pool.connect();
-
   try {
     await client.query('BEGIN');
-    // O lock precisa usar a chave normalizada: 'of_X' e 'X' são a mesma gravação
-    // e gerariam locks distintos, sem proteger contra a corrida.
-    await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 42))`, [normalizedFileId]);
-
-    const existing = await client.query(
-      `SELECT m.id, m.title, m.transcription, m.meeting_date::text AS meeting_date,
-              m.metadata->>'duration' AS duration
+    await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 42))`, [key]);
+    const existing = await client.query<StageRow>(
+      `SELECT ${stageProjection}
          FROM meetings m
-        WHERE regexp_replace(m.metadata->>'plaud_file_id', '^of_', '') = $1
-        LIMIT 1`,
-      [normalizedFileId]
+        WHERE m.source IN ('plaud','plaud-mcp') AND regexp_replace(m.metadata->>'plaud_file_id', '^of_', '') = $1
+        LIMIT 2 FOR UPDATE`,
+      [key]
     );
-
-    if (existing.rowCount === 0) {
-      // A gravação pode ter sido removida entre a conferência e o lock.
+    if (existing.rows.length > 1) throw new Error('Mais de uma gravação corresponde à chave do Plaud.');
+    if (!existing.rows.length) {
       if (!allowCreate) throw new Error('Gravação não encontrada após a conferência do acervo.');
       const inserted = await client.query(
         `INSERT INTO meetings
@@ -86,48 +124,31 @@ export async function stagePlaudFile(
          VALUES ($1,'',0,$2,'[]'::jsonb,'plaud','received',
             jsonb_strip_nulls(jsonb_build_object(
               'plaud_file_id',$3::text,'duration',$4::numeric,'type','nao_classificado',
-              'plaud_transcription_status','pending')))
+              'plaud_transcription_status','pending','plaud_header_hash',$5::text,
+              'plaud_raw_file_id',$6::text)))
          RETURNING id`,
-        [title, meetingDate, normalizedFileId, duration]
+        [title, date, key, duration, hash, file.id]
       );
       await client.query('COMMIT');
       return {
-        fileId: file.id,
-        meetingId: inserted.rows[0].id as string,
-        outcome: 'created',
-        reason: 'aguardando transcrição do Plaud',
-        needsContent: true,
+        fileId: file.id, meetingId: inserted.rows[0].id as string, outcome: 'created',
+        reason: 'aguardando transcrição do Plaud', needsContent: true, listedVersion: file.updated_at,
       };
     }
 
     const row = existing.rows[0];
-    const hasTranscription = Boolean((row.transcription ?? '').trim());
-    const metadataChanged =
-      (row.title ?? '') !== title ||
-      (row.meeting_date ?? null) !== meetingDate ||
-      String(row.duration ?? '') !== String(duration ?? '');
-
-    if (metadataChanged) {
-      await client.query(
-        `UPDATE meetings SET
-           title=$2,
-           meeting_date=$3,
-           metadata=metadata || jsonb_strip_nulls(jsonb_build_object(
-             'duration',$4::numeric,'plaud_transcription_status',$5::text)),
-           updated_at=now()
-         WHERE id=$1`,
-        [row.id, title, meetingDate, duration, hasTranscription ? 'ready' : 'pending']
-      );
+    const unchanged = planExisting(file, row);
+    if (unchanged) {
+      await client.query('COMMIT');
+      return unchanged;
     }
-
+    await client.query(
+      `UPDATE meetings SET title=$2, meeting_date=$3,
+         metadata=metadata || jsonb_build_object('duration',$4::numeric,'plaud_header_hash',$5::text),
+         updated_at=now() WHERE id=$1`, [row.id, title, date, duration, hash]
+    );
     await client.query('COMMIT');
-    return {
-      fileId: file.id,
-      meetingId: row.id as string,
-      outcome: metadataChanged ? 'updated' : 'skipped',
-      reason: hasTranscription ? undefined : 'aguardando transcrição do Plaud',
-      needsContent: !hasTranscription,
-    };
+    return { fileId: file.id, meetingId: row.id, outcome: 'updated', needsContent: true, listedVersion: file.updated_at };
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;
@@ -136,144 +157,126 @@ export async function stagePlaudFile(
   }
 }
 
-/**
- * Deposita UMA gravação do Plaud em meetings/summaries. Idempotente por
- * metadata->>'plaud_file_id': cria se novo, atualiza só se o conteúdo do Plaud
- * mudou (preservando status), pula se idêntico. NÃO roda IA.
- */
+function storedTopics(raw: unknown): string[] {
+  if (typeof raw === 'string') {
+    try { raw = JSON.parse(raw); } catch { return [raw as string]; }
+  }
+  return Array.isArray(raw) ? raw : [];
+}
+
+/** Cada artefato tem sua própria disponibilidade e soma da última escrita do Plaud.
+ * Edições divergentes, inclusive texto apagado, não podem ser sobrescritas. */
 export async function ingestPlaudFile(
   fileId: string,
-  { getFileContent: fetchContent = getFileContent, allowCreate = true }: IngestDeps = {}
+  { getFileContent: fetchContent = getFileContent, allowCreate = true, stage }: IngestDeps = {}
 ): Promise<IngestResult> {
-  const { file, transcript, summary, topics } = await fetchContent(fileId);
-  if (normalizePlaudFileId(file.id) !== normalizePlaudFileId(fileId)) {
+  const retry = stage?.retry;
+  const { file, transcript, summary, topics, artifacts } = await fetchContent(fileId, retry);
+  const key = normalizePlaudFileId(fileId);
+  if (normalizePlaudFileId(file.id) !== key) {
     throw new Error('O detalhe recebido não corresponde à gravação solicitada.');
   }
-  const staged = await stagePlaudFile(file, { allowCreate });
-
-  if (!transcript || transcript.trim().length === 0) {
-    return {
-      fileId,
-      meetingId: staged.meetingId,
-      outcome: staged.outcome,
-      reason: 'aguardando transcrição do Plaud',
-    };
-  }
-
-  const title = file.name || 'Conversa do Plaud';
-  const meetingDate = toDateOnly(file.start_at || '', file.created_at || '');
-  const topicsJson = topics.length ? JSON.stringify(topics) : null;
-  const cleanSummary = (summary || '').trim();
-
+  const staged = stage ?? await stagePlaudFile(file, { allowCreate });
+  const states: ArtifactState = artifacts ?? {
+    transcript: transcript?.trim() ? 'available' : 'absent',
+    summary: summary?.trim() ? 'available' : 'absent',
+    topics: topics.length ? 'available' : 'absent',
+  };
+  const unavailable = (Object.keys(states) as Artifact[]).filter(k => states[k] === 'unavailable');
+  const preserved: Artifact[] = [];
+  const recovered: Artifact[] = [];
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-
-    const existing = await client.query(
-      `SELECT m.id, m.title, m.transcription, m.meeting_date::text AS meeting_date,
-              s.summary_text
+    const { rows: [row] } = await client.query<{
+      title: string; transcription: string; summary_id: string | null; summary_text: string | null;
+      topics: unknown; sync: PlaudSync | null; type: string | null; legacy_analysis: boolean;
+    }>(
+      `SELECT m.title, m.transcription, m.metadata->'topics' AS topics,
+              m.metadata->'plaud_sync' AS sync, m.metadata->>'type' AS type,
+              (m.metadata->>'ai_revision' IS NULL AND
+                (m.metadata ? 'ai_analysis' OR m.status='summarized')) AS legacy_analysis,
+              s.id AS summary_id, s.summary_text
          FROM meetings m
          LEFT JOIN LATERAL (
-           SELECT summary_text FROM summaries s2
-           WHERE s2.meeting_id = m.id ORDER BY s2.created_at DESC LIMIT 1
+           SELECT id, summary_text FROM summaries s2
+           WHERE s2.meeting_id=m.id ORDER BY s2.created_at DESC LIMIT 1
          ) s ON true
-        WHERE regexp_replace(m.metadata->>'plaud_file_id', '^of_', '') = $1
-        LIMIT 1`,
-      [normalizePlaudFileId(fileId)]
+        WHERE m.id=$1 AND m.source IN ('plaud','plaud-mcp')
+          AND regexp_replace(m.metadata->>'plaud_file_id', '^of_', '')=$2
+        FOR UPDATE OF m`, [staged.meetingId, key]
     );
-
-    if (existing.rowCount === 0) {
-      if (!allowCreate) throw new Error('Gravação não encontrada ao salvar o conteúdo.');
-      // CREATE
-      // Palestra/treinamento/workshop da consultora entra já classificada como
-      // 'treinamento' (não minerável). Minerar a própria apresentação devolve
-      // como "oportunidade do cliente" o discurso comercial dela — viés
-      // circular. O operador pode reclassificar depois; o padrão é o seguro.
-      const presentation = detectPresentation(title, cleanSummary);
-      if (presentation.isPresentation) {
-        console.log(
-          `[Plaud] "${title}" classificada como treinamento (${presentation.reason}) — fora da mineração.`
-        );
+    if (!row) throw new Error('Gravação não encontrada ao salvar o conteúdo.');
+    const hashes = { ...row.sync?.hashes };
+    const merge = <T extends string | string[]>(name: Artifact, current: T, incoming: T): T => {
+      if (states[name] !== 'available' || (retry && retry[name] !== 'unavailable')) return current;
+      const previous = hashes[name];
+      const matches = digest(current) === digest(incoming);
+      const filled = typeof current === 'string' ? current.trim().length > 0 : current.length > 0;
+      if (previous ? previous !== digest(current) : filled && !matches) {
+        preserved.push(name);
+        return current;
       }
-      const ins = await client.query(
-        `INSERT INTO meetings
-           (title, transcription, transcription_length, meeting_date, participants,
-            source, status, metadata)
-         VALUES ($1,$2,$3,$4,'[]'::jsonb,'plaud','received',
-            jsonb_strip_nulls(jsonb_build_object(
-              'plaud_file_id',$5::text,'duration',$6::numeric,'type',$8::text,'topics',$7::jsonb)))
-         RETURNING id`,
-        [title, transcript, transcript.length, meetingDate, normalizePlaudFileId(fileId),
-         file.duration ?? null, topicsJson,
-         presentation.isPresentation ? 'treinamento' : 'nao_classificado']
-      );
-      const meetingId = ins.rows[0].id as string;
-      if (cleanSummary) {
-        await client.query(
-          `INSERT INTO summaries (meeting_id, summary_text) VALUES ($1,$2)`,
-          [meetingId, cleanSummary]
-        );
+      if (row.sync?.states[name] === 'unavailable' || (!filled && row.sync?.states[name] === 'absent')) {
+        recovered.push(name);
       }
-      await client.query('COMMIT');
-      return { fileId, meetingId, outcome: 'created' };
-    }
-
-    // UPDATE condicional
-    const row = existing.rows[0];
-    const meetingId = row.id as string;
-    const titleChanged = (row.title ?? '') !== title;
-    const transcriptChanged = (row.transcription ?? '') !== transcript;
-    const dateChanged = (row.meeting_date ?? null) !== meetingDate;
-    const summaryChanged = ((row.summary_text ?? '') || '').trim() !== cleanSummary;
-
-    if (!titleChanged && !transcriptChanged && !dateChanged && !summaryChanged) {
-      await client.query('COMMIT');
-      return { fileId, meetingId, outcome: staged.outcome };
-    }
-
-    // Atualiza só o que mudou; NÃO toca em status. metadata mesclado (topics/duration).
+      hashes[name] = digest(incoming);
+      return incoming;
+    };
+    const text = merge('transcript', row.transcription ?? '', transcript);
+    const note = merge('summary', row.summary_text ?? '', summary.trim());
+    const originalTopics = storedTopics(row.topics);
+    const nextTopics = merge('topics', originalTopics, topics);
+    const changedTopics = digest(nextTopics) !== digest(originalTopics);
+    const changedText = text !== row.transcription;
+    const changedNote = note !== (row.summary_text ?? '');
+    const sync: PlaudSync = {
+      states, hashes, checkedAt: Date.now(), version: stage?.listedVersion ?? file.updated_at,
+      failures: unavailable.length ? ((row.sync?.failures ?? 0) % 3) + 1 : 0,
+    };
+    const presentation = detectPresentation(row.title, note);
+    const metadata = {
+      plaud_raw_file_id: file.id,
+      plaud_transcription_status: text.trim() ? 'ready' : 'pending',
+      plaud_sync: sync,
+      ...(changedText && row.legacy_analysis
+        ? { ai_revision: revision([row.type ?? 'nao_classificado', row.transcription]) } : {}),
+      ...(changedTopics ? { topics: nextTopics } : {}),
+      ...(row.type === 'nao_classificado' && presentation.isPresentation
+        ? { plaud_suggested_type: 'treinamento' } : {}),
+    };
     await client.query(
       `UPDATE meetings SET
-         title = $2,
-         transcription = $3,
-         transcription_length = $4,
-         meeting_date = $5,
-         metadata = metadata || jsonb_strip_nulls(jsonb_build_object(
-           'duration', $6::numeric, 'topics', $7::jsonb,
-           'plaud_transcription_status', 'ready')),
-         status = CASE
-           WHEN NULLIF(btrim(transcription), '') IS NULL THEN 'received'
-           ELSE status
-         END,
-         updated_at = now()
-       WHERE id = $1`,
-      [meetingId, title, transcript, transcript.length, meetingDate,
-       file.duration ?? null, topicsJson]
+         transcription=$2, transcription_length=length($2),
+         metadata=(COALESCE(metadata,'{}'::jsonb) || $3::jsonb),
+         status=CASE WHEN transcription IS DISTINCT FROM $2 AND $2 ~ '[^[:space:]]'
+                     THEN 'received' ELSE status END,
+         updated_at=now()
+       WHERE id=$1`, [staged.meetingId, text, JSON.stringify(metadata)]
     );
-
-    if (summaryChanged && cleanSummary) {
-      const hasSummary = await client.query(
-        `SELECT id FROM summaries WHERE meeting_id=$1 ORDER BY created_at DESC LIMIT 1`,
-        [meetingId]
-      );
-      if (hasSummary.rowCount && hasSummary.rowCount > 0) {
-        await client.query(`UPDATE summaries SET summary_text=$2 WHERE id=$1`,
-          [hasSummary.rows[0].id, cleanSummary]);
+    if (changedNote) {
+      if (row.summary_id) {
+        const updated = await client.query(
+          `UPDATE summaries SET summary_text=$2 WHERE id=$1 AND summary_text IS NOT DISTINCT FROM $3`,
+          [row.summary_id, note, row.summary_text]
+        );
+        if (!updated.rowCount) throw new Error('O resumo foi alterado durante a sincronização.');
       } else {
         await client.query(`INSERT INTO summaries (meeting_id, summary_text) VALUES ($1,$2)`,
-          [meetingId, cleanSummary]);
+          [staged.meetingId, note]);
       }
     }
-
     await client.query('COMMIT');
     return {
-      fileId,
-      meetingId,
-      outcome: staged.outcome === 'created' ? 'created' : 'updated',
+      fileId, meetingId: staged.meetingId,
+      outcome: staged.outcome === 'created' ? 'created' :
+        changedText || changedNote || changedTopics ? 'updated' : staged.outcome,
+      reason: !text.trim() ? 'aguardando transcrição do Plaud' : undefined,
+      unavailable, preserved, recovered,
     };
-  } catch (e) {
+  } catch (error) {
     await client.query('ROLLBACK');
-    throw e;
+    throw error;
   } finally {
     client.release();
   }
