@@ -83,7 +83,7 @@ de timing (campo separado), sem data-limite nem penalidade.
 | C1 | O cliente verbalizou desejo ou intenção de resolver? | SPIN — Explicit Need |
 | C2 | Solicitou proposta, escopo ou orçamento? | SPIN — forma comportamental |
 | C3 | Levantou preço por iniciativa própria? | conversation intelligence |
-| C4 | Ficou definido próximo passo com data e participante? | next-step commitment |
+| C4 | O cliente assumiu um próximo passo com data e participante? | next-step commitment |
 | C5 | Perguntou sobre processo de contratação (não sobre conteúdo)? | conversation intelligence |
 
 **C1 é a pergunta mais importante do conjunto** — o único preditor validado em
@@ -114,11 +114,9 @@ dor_propria  = A1                        // condição necessária
 dor_profunda = A2 ∨ A3 ∨ A4              // Sandler nível 2 ou 3
 gatilho      = B1 ∧ B3                   // deadline ∧ consequência
 
-// Rackham: em vendas pequenas, dor implícita TAMBÉM prediz — a barreira
-// de decisão é baixa. Não é sobre obrigação legal (isso já está em B1/B3).
-intencao = (G1 == consultivo)
-         ? (C1 ∨ C2 ∨ C4)
-         : (C1 ∨ C2 ∨ C4 ∨ (dor_propria ∧ gatilho))
+pedido_vinculado = C2 ∧ mesmo_id_de_fala_em_C2_vinculo
+intencao = G2 ∧ A1 ∧ (C1 ∨ pedido_vinculado ∨ C4)
+alerta_na_conversa = C2 ∨ N1
 ```
 
 Categorias avaliadas em ordem; a primeira que casar vence. `¬G2` sai do pipeline;
@@ -134,7 +132,7 @@ ao modelo quanto ele confia em si.
 |---|---|---|
 | `marcado` | Tem marcação e lado resolvido | Conjunto completo |
 | `inferido` | Sem marcação, lado decidível por conteúdo | Desativa A5 e D1 |
-| `ausente` | Sem base para decidir lado | Só A2-A3, B1-B3, C4, E1-E3. **Não classifica dor** |
+| `ausente` | Sem base para decidir lado | Só A2-A3, B1-B3, E1-E3 e N1. **Não classifica dor** |
 
 ⚠️ **Não misturar `marcado` e `inferido` na mesma fila ordenada.** As taxas de
 falso negativo diferem por construção, e gravação antiga pareceria pior por
@@ -151,7 +149,7 @@ evidência mostra; a flag diz o quanto se confia na leitura.
 - `scripts/verify/measure-speaker-sides.mts` — mede viabilidade
 
 **Medição de 21/09:** 15% de fala indeterminada em 12 conversas (limite: 30%).
-Em 10 das 12, abaixo de 8%. O eixo de intenção é utilizável.
+Em 10 das 12, abaixo de 8%. A medição de falantes por si só não valida o eixo de intenção.
 
 ## Implementação experimental
 
@@ -179,10 +177,24 @@ sem gatilho, dor profunda com ou sem gatilho e dor relatada. Sem A1, o resultado
 é menção. Atribuição ausente impede classificar dor. O recorte **Diálogo
 não confirmado** mantém as conversas disponíveis para conferência.
 O filtro **Negociação a conferir** inclui também os casos fora do pipeline.
-Distingue um pedido marcado em C2 de uma referência textual a proposta ou
-comparação de fornecedores. A pista é específica da conversa. Não comprova o
-escopo, a atribuição da dor nem a decisão de compra. A indicação só aparece
-para negócios já avaliados e corresponde à fonte exibida. A lista
+O servidor exige um pedido do cliente (C2) ou uma negociação
+em andamento com a consultoria (N1). N1 inclui negociação de proposta, preço
+ou fornecedor. A simples ocorrência de palavras só aparece como pista no
+detalhe. N1 exige probabilidade e confiança da referência de pelo menos 0,70.
+O sinal pode vir de qualquer lado e não promove a intenção.
+
+C2 é um pedido vigente na conversa. Só contribui para a intenção quando a
+escolha de vínculo também indica a mesma fala com confiança de pelo menos
+0,70. Se pedido e objeto estiverem fragmentados, o trecho pode incluir até
+duas frases anteriores do mesmo turno, num intervalo literal de até 600
+caracteres. A mesma frase comercial não pode contornar esse teste aparecendo
+como C1 ou C4. C4 exige fala do cliente. Prazo e consequência medem urgência,
+inclusive em serviço pontual. Uma retratação reconhecida pode invalidar
+ações anteriores. A detecção textual tem limites com ironia, múltiplos temas
+e desistências de outro assunto na mesma reunião.
+
+A indicação só aparece para negócios já avaliados e corresponde à fonte
+exibida. A lista
 geral é cronológica. Os filtros separam os estados de atribuição e as pendências.
 Não há classificação relativa de mérito por categoria. Os temas usam recorrência
 e a prioridade manual continua independente da avaliação.

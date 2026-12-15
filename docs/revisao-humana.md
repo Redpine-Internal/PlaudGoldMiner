@@ -94,3 +94,55 @@ O resultado não equivale a uma referência humana ou a uma venda verificada.
 - Compare sempre as contagens e as abstenções. Sem previsões reais ou pares com ambas as classes, a comparação correspondente fica indisponível. Resultados de poucos casos, de um único revisor ou só de hipóteses positivas servem para investigação. Não use esses números isoladamente para promover uma régua.
 
 Para executar as regressões sintéticas, use `npm test -- lib/human-review`.
+
+## Contraprova comercial por conversa
+
+O protocolo opcional de IA inclui `request` e `lead` em todas as previsões e
+todos os votos do lote. Ambos são booleanos ou nulos. `request` indica um
+pedido vigente de proposta, escopo ou orçamento feito ao prestador. `lead`
+abrange também uma negociação concreta em curso. A intenção de resolver uma
+dor é outra dimensão e pode refletir ação interna.
+
+Para testar a triagem antes da mineração de oportunidades, use uma janela por
+reunião e exclua reuniões de ajuste. O comando abaixo roda localmente, sem
+chamar o provedor e sem alterar o banco. Todos os arquivos de entrada devem
+ficar em uma pasta privada fora do Git.
+
+```sh
+node --import tsx scripts/qa/human-review.mts triage \
+  "$privado/recortes.json" "$privado/extracao.json" \
+  "$privado/voto-1.json" "$privado/voto-2.json"
+```
+
+- O pacote contém `batch` e `cases` com `token` e `context`. Use códigos opacos
+  e exclusivos. A seleção deve ser congelada antes de abrir os votos.
+- A extração contextual independente contém o mesmo `batch` e `items` apenas
+  para os positivos. Cada item tem `token`, `kind` (`pedido` ou `negociacao`),
+  `quote` literal e opcionalmente `motivo`. Uma passagem ambígua, ausente,
+  com menos de duas palavras ou acima de 600 caracteres é rejeitada e o caso
+  permanece no denominador. O programa confere a literalidade da citação.
+  A pertinência comercial é avaliada pelos votos independentes.
+- Cada voto usa `batch`, `reviewer` e `labels` com `token`, `lead` e `request`
+  para todos os casos. Os revisores recebem somente o pacote. Pedido positivo
+  exige negociação positiva.
+- `lexical` mede candidatos por expressão, sem atribuir papéis. `contextual`
+  mede o extrator que produziu o arquivo. Essas medições não validam a cadeia
+  completa do aplicativo nem a seleção de fontes.
+
+### Critérios técnicos propostos
+
+`technicalStatus` aplica a mesma comparação a pedidos, negociações e intenção
+quando disponíveis. `meets_thresholds` exige pelo menos dois revisores, 80%
+de unanimidade, precisão de 90%, recuperação de 80% e limites inferiores de
+Wilson a 95% de 75% e 65%, respectivamente. Sem suporte, incluindo menos de
+12 previsões positivas avaliáveis ou 8 positivos consensuais, o estado é
+`inconclusive`. Mesmo assim, confira os erros observados. `below_threshold`
+indica taxas abaixo da proposta com denominadores suficientes. Os intervalos
+não corrigem viés de seleção ou correlação entre agentes, clientes e reuniões.
+Os critérios são de diagnóstico e não habilitam a FR-12.
+
+Para verificar conversão, compare previsões congeladas com desfechos comerciais
+posteriores vinculados à mesma oportunidade. Separe propostas enviadas,
+contratos assinados, perdas e registros ainda abertos. Mantenha pendências
+fora das perdas e publique sua cobertura. Uma aprovação relatada sem objeto
+identificável ou o status inicial de uma oportunidade não comprovam venda.
