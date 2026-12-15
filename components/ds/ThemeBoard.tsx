@@ -1,5 +1,6 @@
 "use client";
 
+import { qualificationLabel, type QualificationSummary } from "@/lib/qualification/presentation";
 import { useMemo, useState } from "react";
 import { ThemeMarket } from "@/components/ds/ThemeMarket";
 import type { MarketTerm } from "@/lib/business-themes/market";
@@ -20,6 +21,7 @@ export interface ThemeBoardItem {
   id: string;
   title: string;
   score: number;
+  qualification?: QualificationSummary | null;
   type: string;
   priority?: string | null;
   themeId?: string | null;
@@ -186,7 +188,7 @@ export function ThemeBoard({
     <div style={{ display: "grid", gap: 12 }}>
       <p style={{ margin: 0, color: "var(--color-muted-foreground)", fontSize: 13 }}>
         Temas priorizados aparecem primeiro. Em seguida conta o número de conversas distintas
-        multiplicado pelo score médio de todos os negócios elegíveis nos filtros.
+        {items[0]?.qualification === undefined ? " multiplicado pelo score médio dos negócios elegíveis." : " nos filtros selecionados."}
       </p>
       {ungrouped > 0 ? (
         <div
@@ -331,11 +333,11 @@ export function ThemeBoard({
                     style={{
                       font: "500 12px/20px var(--font-sans)",
                       color: "var(--color-muted-foreground)",
-                      width: 64,
+                      maxWidth: 200,
                       textAlign: "right",
                     }}
                   >
-                    Score {Math.round(m.score)}%
+                    {m.qualification === undefined ? `Score ${Math.round(m.score)}%` : qualificationLabel(m.qualification)}
                   </span>
                   <PrioritySelect
                     value={m.priority ?? null}

@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { QualificationPanel } from "@/components/ds/enrichment/qualification-panel";
 import { useSWRConfig } from "swr";
 import { fetchJson } from "@/lib/http";
 import { useRouter } from "next/navigation";
@@ -556,6 +557,7 @@ function EnrichmentEditor({ sourceType, sourceId, idea, onClose, onSaved, onIdea
               </div>
             ) : null}
 
+            {sourceType === "opportunity" && <QualificationPanel id={sourceId} followSource={followSource} />}
             {sourceType === "content" ? <ContentDetails idea={idea} /> : null}
 
             {sourcesFailed ? <div role="alert">Não foi possível consultar as fontes.

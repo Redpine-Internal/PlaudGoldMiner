@@ -1,3 +1,4 @@
+import { qualificationEnabled, qualificationSql, eligibleOpportunitySql, inPipelineSql } from '@/lib/qualification/query';
 import { conversationQueues } from '@/lib/conversations/queue';
 import { themeBoardQuery } from '@/lib/business-themes/board-query';
 import { NextResponse } from 'next/server';
@@ -6,7 +7,6 @@ import { profileFirstName } from '@/lib/profile/default-profile';
 import {
   contentIsEligibleSql,
   miningEligibleSql,
-  opportunityHasEligibleSourceSql,
 } from '@/lib/conversations/classification';
 
 // GET /api/dashboard - Agregado do Dashboard "Resumo".
@@ -23,6 +23,7 @@ interface PipelineRow {
   title: string;
   status: string;
   score: number | null;
+  qualification: unknown;
 }
 
 interface BusinessThemeRow {
@@ -119,7 +120,7 @@ export async function GET() {
       pool.query<{ count: number }>(
         `SELECT COUNT(*)::int AS count FROM app_opportunities o
           WHERE status IS DISTINCT FROM 'descartada'
-            AND ${opportunityHasEligibleSourceSql('o')}`
+            AND ${eligibleOpportunitySql('o')}`
       ),
       pool.query<{ count: number }>(
         `SELECT COUNT(*)::int AS count FROM conversations c
@@ -139,7 +140,7 @@ export async function GET() {
              FROM app_opportunities
             WHERE status IS DISTINCT FROM 'descartada'
               AND created_at >= now() - interval '7 days'
-              AND ${opportunityHasEligibleSourceSql('app_opportunities')}
+              AND ${eligibleOpportunitySql('app_opportunities')}
          ), top_type AS (
            SELECT type, COUNT(*)::int AS count
              FROM weekly_opportunities
@@ -181,10 +182,10 @@ export async function GET() {
           LIMIT 4`
       ),
       pool.query<PipelineRow>(
-        `SELECT id, title, status, score FROM app_opportunities
+        `SELECT id, title, status, score, ${qualificationSql('app_opportunities')} AS qualification FROM app_opportunities
           WHERE status IS DISTINCT FROM 'descartada'
-            AND ${opportunityHasEligibleSourceSql('app_opportunities')}
-          ORDER BY score DESC NULLS LAST
+            AND ${eligibleOpportunitySql('app_opportunities')}
+          ORDER BY ${qualificationEnabled() ? 'created_at DESC, id' : 'score DESC NULLS LAST'}
           LIMIT 4`
       ),
       // Temas são uma leitura semântica da IA sobre os negócios, não palavras
@@ -198,7 +199,7 @@ export async function GET() {
            SELECT id
              FROM app_opportunities
             WHERE status IS DISTINCT FROM 'descartada'
-              AND ${opportunityHasEligibleSourceSql('app_opportunities')}
+              AND ${eligibleOpportunitySql('app_opportunities')}
          )
          SELECT COUNT(*)::int AS total,
                 COUNT(*) FILTER (WHERE t.status <> 'arquivado')::int AS mapped,
@@ -225,13 +226,13 @@ export async function GET() {
         `SELECT o.type,
                 COUNT(DISTINCT o.id)::int AS count,
                 COUNT(DISTINCT c.id)::int AS conversations,
-                (SELECT ROUND(AVG(scored.score))::int FROM app_opportunities scored
+                ${qualificationEnabled() ? 'NULL::int' : `(SELECT ROUND(AVG(scored.score))::int FROM app_opportunities scored
                   WHERE scored.type = o.type AND scored.status IS DISTINCT FROM 'descartada'
-                    AND ${opportunityHasEligibleSourceSql('scored')}) AS avg_score,
+                    AND ${eligibleOpportunitySql('scored')})`} AS avg_score,
                 (SELECT t.title FROM app_opportunities t
                   WHERE t.type = o.type AND t.status IS DISTINCT FROM 'descartada'
-                    AND ${opportunityHasEligibleSourceSql('t')}
-                  ORDER BY t.score DESC NULLS LAST LIMIT 1) AS top_title
+                    AND ${eligibleOpportunitySql('t')}
+                  ORDER BY ${qualificationEnabled() ? 't.created_at DESC, t.id' : 't.score DESC NULLS LAST'} LIMIT 1) AS top_title
            FROM app_opportunities o
            LEFT JOIN app_opportunity_sources s ON s.opportunity_id = o.id
            LEFT JOIN conversations c
@@ -239,7 +240,7 @@ export async function GET() {
             AND c.status = 'processado'
             AND ${miningEligibleSql('c.type')}
           WHERE o.status IS DISTINCT FROM 'descartada'
-            AND ${opportunityHasEligibleSourceSql('o')}
+            AND ${eligibleOpportunitySql('o')}
           GROUP BY o.type
           ORDER BY conversations DESC, count DESC`
       ),
@@ -274,7 +275,7 @@ export async function GET() {
                 AND c.status = 'processado'
                 AND ${miningEligibleSql('c.type')}
               WHERE o.status IS DISTINCT FROM 'descartada'
-                AND ${opportunityHasEligibleSourceSql('o')}
+                AND ${eligibleOpportunitySql('o')}
               GROUP BY o.id
            ) t
           GROUP BY n_fontes
@@ -289,7 +290,7 @@ export async function GET() {
                      ON c.id::text = s.conversation_id
                     AND c.status = 'processado'
                     AND ${miningEligibleSql('c.type')}
-                  WHERE o.status IS DISTINCT FROM 'descartada') AS linked,
+                  WHERE o.status IS DISTINCT FROM 'descartada' AND ${inPipelineSql('o')}) AS linked,
                 (SELECT COUNT(*)::int FROM conversations c
                   WHERE status = 'processado' AND ${miningEligibleSql('c.type')}) AS total`
       ),
@@ -308,6 +309,7 @@ export async function GET() {
       title: row.title,
       status: row.status,
       score: row.score ?? 0,
+      qualification: qualificationEnabled() ? row.qualification : undefined,
     }));
 
     const themes = themesRes.rows.map((row) => ({

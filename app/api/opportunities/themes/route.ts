@@ -13,7 +13,7 @@ import {
   assignOrphansToThemes,
   MAX_ORPHANS_PER_RUN,
 } from '@/lib/ai/services/incremental-theme-assign';
-import { opportunityHasEligibleSourceSql } from '@/lib/conversations/classification';
+import { eligibleOpportunitySql } from '@/lib/qualification/query';
 
 /**
  * Temas de negócio: o agrupamento que transforma 20 cards em ~5 decisões.
@@ -98,13 +98,13 @@ const toDTO = (r: ThemeRow): ThemeDTO => ({
 });
 
 /** Negócios que ainda não caíram em nenhum tema — o motivo de regerar. */
-const COUNT_UNGROUPED = `
+const countUngrouped = () => `
   SELECT count(*)::int AS n,
          EXISTS (SELECT 1 FROM app_business_themes t JOIN app_business_theme_members m ON m.theme_id=t.id
                   WHERE t.status <> 'arquivado') AS has_active
     FROM app_opportunities o
    WHERE o.status IS DISTINCT FROM 'descartada'
-     AND ${opportunityHasEligibleSourceSql('o')}
+     AND ${eligibleOpportunitySql('o')}
      AND NOT EXISTS (
      SELECT 1 FROM app_business_theme_members m WHERE m.opportunity_id = o.id
    )`;
@@ -113,7 +113,7 @@ async function readBoard(params?: URLSearchParams) {
   const query = themeBoardQuery(params);
   const [themes, ungrouped] = await Promise.all([
     pool.query<ThemeRow>(query.sql, query.values),
-    pool.query<{ n: number; has_active: boolean }>(COUNT_UNGROUPED),
+    pool.query<{ n: number; has_active: boolean }>(countUngrouped()),
   ]);
   const rows = themes.rows.map(toDTO);
   return {
@@ -191,7 +191,7 @@ async function readIncremental(db: Reader) {
     `SELECT o.id, o.title, o.pain, o.context
        FROM app_opportunities o
       WHERE o.status IS DISTINCT FROM 'descartada'
-        AND ${opportunityHasEligibleSourceSql('o')}
+        AND ${eligibleOpportunitySql('o')}
         AND NOT EXISTS (
           SELECT 1 FROM app_business_theme_members m WHERE m.opportunity_id = o.id
         )
@@ -278,7 +278,7 @@ async function readCandidates(db: Reader) {
        LEFT JOIN app_business_theme_members m ON m.opportunity_id = o.id
        LEFT JOIN app_business_themes t ON t.id = m.theme_id
       WHERE o.status IS DISTINCT FROM 'descartada'
-        AND ${opportunityHasEligibleSourceSql('o')}
+        AND ${eligibleOpportunitySql('o')}
         -- O modelo não pode fazer uma decisão humana desaparecer ao renomear o tema.
         AND (m.theme_id IS NULL OR (t.status = 'ativo' AND t.notes IS NULL))
       ORDER BY o.created_at ASC, o.id`

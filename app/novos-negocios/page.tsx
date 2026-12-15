@@ -2,6 +2,7 @@
 import { Suspense, useState, useMemo, useEffect, type CSSProperties } from "react";
 import useSWR from "swr";
 import { useRouter, useSearchParams } from "next/navigation";
+import type { QualificationSummary } from "@/lib/qualification/presentation";
 import type { MarketTerm } from '@/lib/business-themes/market';
 import { fetchJson } from "@/lib/http";
 import { Trash2 } from "lucide-react";
@@ -27,6 +28,7 @@ interface Opportunity {
   generatedIdea: string | null;
   status: "nova" | "analise" | "qualificada" | "descartada";
   score: number;
+  qualification?: QualificationSummary | null;
   notes: string | null;
   conversationId: string | null;
   conversationTitle: string | null;
@@ -43,6 +45,7 @@ interface Opportunity {
 
 interface ApiResponse {
   data: Opportunity[];
+  qualificationEnabled?: boolean;
   total: number;
   counts: Record<string, number>;
 }
@@ -67,12 +70,13 @@ type OppFilters = {
   status: string;
   types: string[];
   minScore: string;
+  attribution: string;
   railOpen: boolean;
   /** "negocio" = a grade de cards; "tema" = a visão agrupada. */
   view: string;
 };
 
-const INITIAL_FILTERS: OppFilters = { status: "", types: [], minScore: "0", railOpen: true, view: "negocio" };
+const INITIAL_FILTERS: OppFilters = { status: "", types: [], minScore: "0", attribution: "", railOpen: true, view: "negocio" };
 
 const NovosNegociosPage = () => {
   const router = useRouter();
@@ -101,6 +105,7 @@ const NovosNegociosPage = () => {
   if (q.trim()) query.set("search", q.trim());
   if (f.status) query.set("status", f.status);
   f.types.forEach((type) => query.append("type", type));
+  if (f.attribution) query.set("attribution", f.attribution);
   if (minScore) query.set("minScore", String(minScore));
   if (onlyInteresting) query.set("interesting", "true");
   const themeFilters = query.toString();
@@ -138,7 +143,7 @@ const NovosNegociosPage = () => {
 
   useEffect(() => {
     setPage(1);
-  }, [q, f.status, f.types, minScore, onlyInteresting, byTheme]);
+  }, [q, f.status, f.types, f.attribution, minScore, onlyInteresting, byTheme]);
   useEffect(() => {
     if (data && page > pageCount) setPage(pageCount);
   }, [page, pageCount, data]);
@@ -166,11 +171,11 @@ const NovosNegociosPage = () => {
   const displayedThemeIds = new Set(visibleThemes.flatMap((theme) => theme.opportunityIds));
   const ungroupedItems = opps.filter((item) => !displayedThemeIds.has(item.id));
 
-  const hasFilters = Boolean(q || f.status || f.types.length || f.minScore !== "0" || onlyInteresting);
+  const hasFilters = Boolean(q || f.status || f.types.length || f.minScore !== "0" || f.attribution || onlyInteresting);
 
   const clearAll = () => {
     setQ("");
-    setF({ status: "", types: [], minScore: "0" });
+    setF({ status: "", types: [], minScore: "0", attribution: "" });
     setOnlyInteresting(false);
   };
 
@@ -346,7 +351,20 @@ const NovosNegociosPage = () => {
           onChange: (vs) => setF({ types: vs }),
           options: OPP_TYPES.map((value) => ({ value, label: formatOpportunityType(value) })),
         },
-        {
+        data?.qualificationEnabled ? {
+          kind: "status",
+          title: "Atribuição do falante",
+          value: f.attribution,
+          onChange: (v) => setF({ attribution: v }),
+          options: [
+            { value: "", label: "Todas por data" },
+            { value: "marcado", label: "Marcado" },
+            { value: "inferido", label: "Inferido" },
+            { value: "ausente", label: "Ausente" },
+            { value: "pendente", label: "Aguardando avaliação" },
+            { value: "exposicao", label: "Fora do pipeline" },
+          ],
+        } : {
           kind: "segmented",
           title: "Score mínimo",
           value: f.minScore,
@@ -542,6 +560,7 @@ const NovosNegociosPage = () => {
                     sourceCount={o.sourceCount}
                     status={o.status}
                     score={o.score}
+                    qualification={o.qualification}
                     conversationTitle={o.conversationTitle || undefined}
                     createdAt={o.createdAt}
                     sourceId={o.id}

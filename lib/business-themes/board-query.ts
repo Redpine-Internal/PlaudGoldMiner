@@ -1,3 +1,4 @@
+import { qualificationEnabled } from '@/lib/qualification/query';
 import { opportunityFilters } from '@/lib/business-themes/opportunity-filters';
 import { miningEligibleSql } from '@/lib/conversations/classification';
 
@@ -8,7 +9,7 @@ export function themeBoardQuery(params = new URLSearchParams(), mode: 'full' | '
   const summary = mode !== 'full';
   const { where, values } = opportunityFilters(params);
   const sql = `WITH membros AS (
-    SELECT m.theme_id, m.opportunity_id, o.conversation_id, o.score, o.priority
+    SELECT m.theme_id, m.opportunity_id, o.conversation_id, o.score, o.priority, o.created_at
       FROM app_business_theme_members m
       JOIN app_opportunities o ON o.id = m.opportunity_id
       ${where} AND o.status IS DISTINCT FROM 'descartada'
@@ -29,7 +30,7 @@ export function themeBoardQuery(params = new URLSearchParams(), mode: 'full' | '
     SELECT theme_id, count(*)::int AS opportunities, avg(score) AS average_score
       ${summary ? '' : `, array_agg(opportunity_id ORDER BY
         CASE priority WHEN 'alta' THEN 1 WHEN 'media' THEN 2 WHEN 'baixa' THEN 3 ELSE 4 END,
-        score DESC NULLS LAST, opportunity_id) AS ids`}
+        ${qualificationEnabled() ? 'created_at DESC' : 'score DESC NULLS LAST'}, opportunity_id) AS ids`}
       FROM membros GROUP BY theme_id
   ), fontes AS (
     SELECT theme_id, count(*)::int AS conversations
@@ -39,7 +40,7 @@ export function themeBoardQuery(params = new URLSearchParams(), mode: 'full' | '
   SELECT * FROM (SELECT t.id, t.name, t.rationale, t.status,
          t.updated_at::text AS updated_at, n.opportunities,
          COALESCE(f.conversations, 0) AS conversations,
-         COALESCE(n.average_score, 0) * COALESCE(f.conversations, 0) AS weight
+         ${qualificationEnabled() ? '' : 'COALESCE(n.average_score, 0) * '}COALESCE(f.conversations, 0) AS weight
          ${summary ? '' : `, t.notes,
          t.first_seen_at::text AS first_seen_at, t.last_seen_at::text AS last_seen_at,
          t.market_saturation, t.market_big_players, t.market_content_only,

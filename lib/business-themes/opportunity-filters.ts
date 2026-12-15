@@ -1,3 +1,4 @@
+import { qualificationEnabled, qualificationSql, inPipelineSql } from '@/lib/qualification/query';
 import { collectionSearch, collectionValues, foldedSearchSql } from '@/lib/collection-query';
 import { opportunityHasEligibleSourceSql } from '@/lib/conversations/classification';
 
@@ -19,8 +20,17 @@ export function opportunityFilters(searchParams: URLSearchParams) {
     values.push(collectionSearch(search));
     filters.push(`(${foldedSearchSql('o.title')} LIKE $${values.length} OR ${foldedSearchSql('o.pain')} LIKE $${values.length})`);
   }
+  const attribution = searchParams.get('attribution');
+  if (qualificationEnabled() && attribution && ['marcado', 'inferido', 'ausente', 'pendente'].includes(attribution)) {
+    values.push(attribution);
+    filters.push(`COALESCE(${qualificationSql()}->>'attribution', 'pendente') = $${values.length}`);
+  }
+  if (qualificationEnabled()) {
+    const guard = inPipelineSql('o');
+    filters.push(attribution === 'exposicao' ? `NOT (${guard})` : guard);
+  }
   const minScore = Number(searchParams.get('minScore') ?? 0);
-  if (Number.isFinite(minScore) && minScore > 0) {
+  if (!qualificationEnabled() && Number.isFinite(minScore) && minScore > 0) {
     values.push(minScore);
     filters.push(`o.score >= $${values.length}`);
   }

@@ -1,6 +1,7 @@
+import { qualificationEnabled, qualificationSql } from '@/lib/qualification/query';
 import { conversationIdentity } from '@/lib/conversations/identity';
 import { NextRequest, NextResponse } from 'next/server';
-import { db } from '@/lib/db';
+import { db, pool } from '@/lib/db';
 import { conversations, opportunities } from '@/lib/db/schema';
 import { eq, or, sql } from 'drizzle-orm';
 import { isMiningEligibleConversationType } from '@/lib/conversations/classification';
@@ -33,7 +34,13 @@ export async function GET(
         sql`EXISTS (SELECT 1 FROM app_opportunity_sources s WHERE s.opportunity_id::text = ${opportunities.id}::text AND s.conversation_id::text = ${id}::text)`,
       ));
 
-    return NextResponse.json({ data: result });
+    if (!qualificationEnabled() || !result.length) return NextResponse.json({ data: result });
+    const { rows } = await pool.query(
+      `SELECT o.id, ${qualificationSql()} AS qualification FROM app_opportunities o WHERE o.id=ANY($1::text[])`,
+      [result.map(item => item.id)]
+    );
+    const qualifications = new Map(rows.map(row => [row.id, row.qualification]));
+    return NextResponse.json({ data: result.map(item => ({ ...item, qualification: qualifications.get(item.id) ?? null })) });
   } catch {
     console.error('[API] Falha ao consultar negócios da conversa.');
     return NextResponse.json(

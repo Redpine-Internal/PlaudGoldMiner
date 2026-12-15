@@ -1,4 +1,5 @@
 "use client";
+import { qualificationLabel, type QualificationSummary } from "@/lib/qualification/presentation";
 import type React from "react";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -38,6 +39,7 @@ interface Opportunity {
   pain: string;
   type: string;
   score: number;
+  qualification?: QualificationSummary | null;
   status: string;
 }
 
@@ -338,7 +340,8 @@ function ConversationDetailContent({ id, url }: { id: string; url: string }) {
                     >
                       <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "flex-start" }}>
                         <span style={{ font: "500 14px/20px var(--font-sans)" }}>{o.title}</span>
-                        <ScoreBadge score={o.score} />
+                        {o.qualification === undefined ? <ScoreBadge score={o.score} /> :
+                          <small>{qualificationLabel(o.qualification)}{o.qualification && o.qualification.meetingId !== localId ? " (outra conversa)" : ""}</small>}
                       </div>
                       <p style={{ margin: "4px 0 0", font: "400 13px/18px var(--font-sans)", color: "var(--color-muted-foreground)" }}>{o.pain}</p>
                     </div>
@@ -411,7 +414,8 @@ function ConversationDetailContent({ id, url }: { id: string; url: string }) {
               >
                 <div style={{ display: "flex", justifyContent: "space-between", gap: 8, marginBottom: 8 }}>
                   <span style={{ font: "500 16px/24px var(--font-sans)" }}>{o.title}</span>
-                  <ScoreBadge score={o.score} />
+                  {o.qualification === undefined ? <ScoreBadge score={o.score} /> :
+                          <small>{qualificationLabel(o.qualification)}{o.qualification && o.qualification.meetingId !== localId ? " (outra conversa)" : ""}</small>}
                 </div>
                 <p style={{ margin: "0 0 8px", font: "400 14px/20px var(--font-sans)", color: "var(--color-muted-foreground)" }}>{o.pain}</p>
                 <div style={{ display: "flex", gap: 8 }}>

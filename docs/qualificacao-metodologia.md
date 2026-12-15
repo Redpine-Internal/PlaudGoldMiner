@@ -1,6 +1,6 @@
 # Qualificação de oportunidades — metodologia
 
-Estado em 21/09/2026. Base implementada; conjunto de perguntas pendente.
+A FR-12 está em validação. O serviço fica desligado por padrão até a revisão humana.
 
 ## Por que o score atual não serve
 
@@ -158,12 +158,53 @@ evidência mostra; a flag diz o quanto se confia na leitura.
 **Medição de 21/09:** 15% de fala indeterminada em 12 conversas (limite: 30%).
 Em 10 das 12, abaixo de 8%. O eixo de intenção é utilizável.
 
-## O que falta
+## Implementação experimental
 
-1. O conjunto de perguntas como serviço (`ask` com todas numa requisição)
-2. A composição em categorias
-3. Persistir categoria + estado de atribuição por oportunidade
-4. Substituir o score na tela
+A API `/api/opportunities/[id]/qualification` usa a sessão do aplicativo. A consulta
+mostra a fonte que será analisada e a última avaliação compatível. O botão
+**Qualificar com IA** envia a revisão da prévia. A análise usa uma única
+conversa elegível por vez, para evitar combinar a necessidade de um cliente
+com o pedido de outro. A conversa direta tem preferência. Na falta dela, vale
+a fonte vinculada mais recente com texto.
+
+O serviço reaproveita os lados somente se a versão da régua e a revisão da
+transcrição coincidirem. Havendo marcação sem classificação atual, ele tenta
+resolver os papéis na fonte selecionada. A análise do negócio considera no
+máximo 64 frases inteiras de até 600 caracteres. Um aviso indica o uso de
+amostra. O serviço confere cada citação contra o texto e rejeita ambiguidades.
+G2 requer um par de falas dos dois lados. São examinados até três pares
+próximos. A ausência de confirmação pode decorrer de contexto insuficiente.
+As respostas negativas representam ausência de evidência aceita.
+
+Após validar a atribuição, G2 e A1, a composição distingue intenção com ou
+sem gatilho, dor profunda com ou sem gatilho e dor relatada. Sem A1, o resultado
+é menção. Atribuição ausente impede classificar dor. O recorte **Fora do
+pipeline** conserva os casos sem diálogo confirmado para conferência. A lista
+geral é cronológica. Os filtros separam os estados de atribuição e as pendências.
+Não há classificação relativa de mérito por categoria. Os temas usam recorrência
+e a prioridade manual continua independente da avaliação.
+
+O banco armazena a categoria, a atribuição e as posições dos trechos no texto
+original. Mudanças de fonte, texto, tipo, papéis, título ou dor invalidam a
+leitura anterior. Uma revisão desatualizada retorna HTTP 409. Alterações nas
+regras exigem atualizar a revisão em `lib/qualification/query.ts`.
+
+### Validação e ativação
+
+1. Em ambiente isolado, aplique `scripts/migrations/2026-12-15-qualification.sql`
+   e habilite `COMMERCIAL_QUALIFICATION_ENABLED=true` no servidor. A IA usa
+   `TYPESAFE_API_KEY`. A migração é aditiva e não reprocessa o acervo.
+2. Execute `npm test`, `npm run typecheck`, `npm run lint` e `npm run build`.
+   Com Playwright disponível como no [roteiro de acessibilidade](./acessibilidade.md),
+   use `node scripts/qa/qualification-browser.mjs` sobre o build de teste.
+3. Compare os resultados com a [revisão humana cega](./revisao-humana.md).
+   Separe a cobertura da identificação de falantes, a precisão dos sinais
+   individuais e a parcela que passa pelas condições da categoria. Uma amostra
+   usada para corrigir o motor serve para diagnóstico. A generalização precisa
+   de avaliação independente em dados separados.
+4. A decisão de ativar em produção depende da avaliação humana. Com a variável
+   ausente ou falsa, o servidor usa a apresentação anterior e dispensa a tabela.
+   Reverter a configuração mantém os resultados armazenados.
 
 ## Limites conhecidos
 

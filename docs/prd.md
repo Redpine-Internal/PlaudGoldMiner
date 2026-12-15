@@ -303,18 +303,18 @@ Envio manual
 | FR-11.3 | Exclusão deve ser por classificação (`type`), nunca por deleção do registro | P0 |
 | FR-11.4 | Reunião, entrevista e consulta nunca devem ser tratadas como apresentação | P0 |
 
-### FR-12: Qualificação binária *(especificado, não implementado)*
+### FR-12: Qualificação binária *(implementação experimental, desativada por padrão)*
 
 > Metodologia completa em [`qualificacao-metodologia.md`](./qualificacao-metodologia.md).
 > Substitui o score 0-100 por categorias compostas em código a partir de respostas binárias.
 
 | ID | Requisito | Prioridade | Estado |
 |----|-----------|------------|--------|
-| FR-12.1 | Perguntas dos blocos A–E devem ser respondidas por julgamento tipado | P0 | Pendente |
-| FR-12.2 | Categoria deve ser composta em código, não escolhida pelo modelo | P0 | Pendente |
-| FR-12.3 | Sistema deve persistir categoria e estado de atribuição de falante por oportunidade | P0 | Pendente |
-| FR-12.4 | Tela deve exibir categoria no lugar do score numérico | P0 | Pendente |
-| FR-12.5 | Estado de atribuição (`marcado`/`inferido`/`ausente`) deve ser determinado em código | P0 | **Pré-requisito pronto** (FR-10) |
+| FR-12.1 | Perguntas dos blocos A–E devem ser respondidas por julgamento tipado | P0 | Em validação |
+| FR-12.2 | Categoria deve ser composta em código, não escolhida pelo modelo | P0 | Em validação |
+| FR-12.3 | Sistema deve persistir categoria e estado de atribuição de falante por oportunidade | P0 | Em validação |
+| FR-12.4 | Tela deve exibir categoria no lugar do score numérico | P0 | Em validação |
+| FR-12.5 | Estado de atribuição (`marcado`/`inferido`/`ausente`) deve ser determinado em código | P0 | Em validação |
 
 ---
 
@@ -457,10 +457,9 @@ no código: virou régua nomeada, e a decisão (`decide()`) virou código legív
 incremental) e leitura de mercado (`market-scan.ts`, consumido por
 `/api/opportunities/themes/[id]/market`).
 
-**Serviços prontos mas ainda não ligados ao pipeline:** classificação de lado do falante
-(`speaker-side.ts`) e seleção de evidência (`evidence-selector.ts`) — hoje exercitados por
-testes e por scripts de medição de viabilidade. Entram junto com a qualificação binária
-(FR-12).
+A classificação de lado do falante (`speaker-side.ts`) é usada na ingestão. A
+qualificação binária opcional usa o julgamento tipado do TypeSafe e confere a
+atribuição e os trechos em código. Consulte o [procedimento de validação](./qualificacao-metodologia.md#implementação-experimental).
 
 **O ambiente local roda em container.** `next dev` não reproduz o runtime de produção — um bug
 de autenticação (`UntrustedHost`) só apareceu no build standalone, depois de já estar no ar.

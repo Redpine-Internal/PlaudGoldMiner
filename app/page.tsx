@@ -1,5 +1,6 @@
 "use client";
 
+import { qualificationLabel, type QualificationSummary } from "@/lib/qualification/presentation";
 import { useState } from "react";
 import useSWR from "swr";
 import { useRouter } from "next/navigation";
@@ -19,7 +20,7 @@ interface DashboardData {
     suggestedContents: number;
   };
   recentConversations: { id: string; title: string; date: string }[];
-  pipeline: { id: string; title: string; status: string; score: number }[];
+  pipeline: { id: string; title: string; status: string; score: number; qualification?: QualificationSummary | null }[];
   themes: {
     name: string;
     rationale: string | null;
@@ -291,7 +292,7 @@ const DashboardPage = () => {
               <button key={item.type} type="button" className="dashboard-demand-item" onClick={() => router.push("/novos-negocios")}>
                 <span>{formatOpportunityType(item.type)}</span>
                 <strong>{item.reach}% do acervo vinculado</strong>
-                <small>{item.conversations} conversa{item.conversations === 1 ? "" : "s"} · {item.count} negócio{item.count === 1 ? "" : "s"} · confiança média da IA {item.avgScore}%</small>
+                <small>{item.conversations} conversa{item.conversations === 1 ? "" : "s"} · {item.count} negócio{item.count === 1 ? "" : "s"}</small>
                 {item.topTitle ? <em>{item.topTitle}</em> : null}
                 <i><b style={{ width: `${Math.max(item.reach, 2)}%` }} /></i>
               </button>
@@ -423,7 +424,9 @@ const DashboardPage = () => {
               <button key={opportunity.id} type="button" className="dashboard-list-row dashboard-list-row--three" onClick={() => router.push("/novos-negocios")}>
                 <strong>{opportunity.title}</strong>
                 <span>{formatOpportunityStatus(opportunity.status)}</span>
-                <span className="dashboard-score" title="Confiança da classificação feita pela IA">Confiança {Math.round(opportunity.score)}%</span>
+                <span className="dashboard-score" style={{ whiteSpace: "normal", maxWidth: 200 }}>
+                  {opportunity.qualification === undefined ? `Score ${Math.round(opportunity.score)}%` : qualificationLabel(opportunity.qualification)}
+                </span>
               </button>
             )) : <p className="dashboard-muted">Nenhuma oportunidade no pipeline.</p>}
           </div>

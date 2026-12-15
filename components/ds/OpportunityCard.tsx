@@ -1,3 +1,4 @@
+import { qualificationLabel, type QualificationSummary } from "@/lib/qualification/presentation";
 import React from "react";
 import { Icon } from "./Icon";
 import { useEnrichment } from "./enrichment/useEnrichment";
@@ -31,6 +32,7 @@ export interface OpportunityCardProps {
   subtype?: string | null;
   status?: string;
   score?: number;
+  qualification?: QualificationSummary | null;
   conversationTitle?: string;
   createdAt?: string | Date;
   selected?: boolean;
@@ -57,6 +59,7 @@ export function OpportunityCard({
   subtype,
   status = "nova",
   score = 0,
+  qualification,
   conversationTitle,
   createdAt,
   selected = false,
@@ -97,7 +100,7 @@ export function OpportunityCard({
           {interesting ? <Icon name="star" size={15} color="var(--bronze)" /> : null}
         </div>
         <span className="pgm-opportunity-card__meta">
-          {createdAt ? fmt(createdAt) + " · " : ""}Score {Math.round(score)}%
+          {createdAt ? fmt(createdAt) + " · " : ""}{qualification === undefined ? `Score ${Math.round(score)}%` : qualificationLabel(qualification)}
           {sourceCount && sourceCount > 1
             ? ` · ${sourceCount} conversas`
             : conversationTitle

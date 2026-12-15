@@ -1,0 +1,126 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { NextRequest } from 'next/server';
+import { readFileSync } from 'node:fs';
+import { createTestPostgres, postgresAvailable } from '@/lib/db/test-postgres';
+import { themeBoardQuery } from '@/lib/business-themes/board-query';
+
+const { classify, judge } = vi.hoisted(() => ({ classify: vi.fn(), judge: vi.fn() }));
+let cluster: Awaited<ReturnType<typeof createTestPostgres>>;
+vi.mock('@/lib/db', () => ({ get pool() { return cluster.pool; } }));
+vi.mock('@/lib/qualification/judge', () => ({ qualify: judge }));
+vi.mock('@/lib/ai/services/speaker-side', async importOriginal => ({
+  ...await importOriginal<typeof import('@/lib/ai/services/speaker-side')>(), classifySpeakerSides: classify,
+}));
+
+import { GET, POST } from '@/app/api/opportunities/[id]/qualification/route';
+import { GET as list } from '@/app/api/opportunities/route';
+import { GET as dashboard } from '@/app/api/dashboard/route';
+
+const context = { params: Promise.resolve({ id: 'negocio' }) };
+const url = 'http://localhost/api/opportunities';
+const read = async () => (await GET(new Request(url), context)).json();
+const post = (revision: string) => POST(new Request(url, {
+  method: 'POST', body: JSON.stringify({ revision }),
+}), context);
+const items = async (query = '') => (await list(new NextRequest(url + '?' + query))).json();
+const first = '12345678-0000-4000-b000-000000000001';
+const other = '12345678-0000-4000-b000-000000000002';
+const pain = 'Temos atrasos na entrega.';
+const text = 'Speaker 1: Como controlam os prazos?\nSpeaker 2: ' + pain;
+const sides = [{ label: 'Speaker 1', side: 'consultoria' }, { label: 'Speaker 2', side: 'cliente' }];
+const decision = { category: 'dor', attribution: 'marcado', answers: { A1: pain }, trigger: false, intent: false, modality: 'consultivo' };
+
+describe.skipIf(!postgresAvailable)('FR-12 no PostgreSQL', () => {
+  beforeAll(async () => { cluster = await createTestPostgres(); }, 30000);
+  afterAll(async () => { vi.unstubAllEnvs(); await cluster?.close(); }, 15000);
+  beforeEach(async () => {
+    vi.stubEnv('COMMERCIAL_QUALIFICATION_ENABLED', 'true');
+    vi.resetAllMocks();
+    classify.mockResolvedValue({ success: true, sides });
+    judge.mockResolvedValue(decision);
+    await cluster.pool.query(`TRUNCATE meetings, app_opportunities, app_business_themes CASCADE;
+      INSERT INTO meetings(id, title, transcription, status, meeting_date)
+        VALUES ('${first}', 'Principal', '${text}', 'summarized', '2026-01-01'),
+               ('${other}', 'Alternativa', 'Outra transcrição', 'summarized', '2026-02-01');
+      INSERT INTO app_opportunities(id,conversation_id,title,pain,score,type)
+        VALUES ('negocio','${first}','Entrega','Atraso',12,'produto');
+      INSERT INTO app_opportunity_sources(id,opportunity_id,conversation_id) VALUES ('s','negocio','${other}');
+      INSERT INTO app_business_themes(id,name) VALUES ('tema','Um tema');
+      INSERT INTO app_business_theme_members(opportunity_id,theme_id) VALUES ('negocio','tema');`);
+  });
+
+  it('migração idempotente, proteção por linha e desativação sem dependência da tabela', async () => {
+    await cluster.pool.query(readFileSync('scripts/migrations/2026-12-15-qualification.sql', 'utf8'));
+    const result = await cluster.pool.query("SELECT relrowsecurity FROM pg_class WHERE relname='app_opportunity_qualifications'");
+    expect(result.rows[0].relrowsecurity).toBe(true);
+    vi.stubEnv('COMMERCIAL_QUALIFICATION_ENABLED', 'false');
+    expect(await read()).toEqual({ enabled: false });
+    expect((await post('qualquer')).status).toBe(403);
+    expect((await items()).data[0].qualification).toBeUndefined();
+    expect(judge).not.toHaveBeenCalled();
+  });
+
+  it('usa uma única fonte e persiste intervalos sem replicar falas, com cache', async () => {
+    const { data } = await read();
+    expect(data).toMatchObject({ result: null, meetingId: first });
+    expect(JSON.stringify(data)).not.toContain(pain);
+    expect(judge).not.toHaveBeenCalled();
+    expect((await post(data.revision)).status).toBe(200);
+    expect((await post(data.revision)).status).toBe(200);
+    expect(judge).toHaveBeenCalledTimes(1);
+    expect(judge.mock.calls[0][0].transcription).toBe(text);
+    const saved = await cluster.pool.query('SELECT * FROM app_opportunity_qualifications');
+    expect(JSON.stringify(saved.rows)).not.toContain(pain);
+    expect((await read()).data.result).toEqual(decision);
+    const page = await items('attribution=marcado&view=tema&minScore=95');
+    expect(page.data[0].qualification).toEqual({ meetingId: first, category: 'dor', attribution: 'marcado' });
+    expect(page.counts.nova).toBe(1);
+    expect((await items('attribution=inferido')).total).toBe(0);
+    await cluster.pool.query("DELETE FROM app_opportunities WHERE id='negocio'");
+    expect((await cluster.pool.query('SELECT * FROM app_opportunity_qualifications')).rowCount).toBe(0);
+  });
+
+  it('ignora lados sem revisão e invalida a avaliação quando a origem ou o papel muda', async () => {
+    await cluster.pool.query("UPDATE meetings SET metadata=jsonb_build_object('speaker_sides',$1::jsonb) WHERE id=$2",
+      [JSON.stringify({ v: 1, sides, indeterminateShare: 0 }), first]);
+    const { data } = await read();
+    expect((await post(data.revision)).status).toBe(200);
+    expect(classify).toHaveBeenCalledOnce();
+    await cluster.pool.query("UPDATE meetings SET metadata=metadata||jsonb_build_object('speaker_sides_revision',md5(transcription)) WHERE id=$1", [first]);
+    expect((await items('attribution=pendente')).total).toBe(1);
+    expect((await post((await read()).data.revision)).status).toBe(200);
+    expect(classify).toHaveBeenCalledOnce();
+    await cluster.pool.query(`UPDATE meetings SET metadata='{"type":"treinamento"}' WHERE id=$1`, [first]);
+    expect((await read()).data).toMatchObject({ meetingId: other, result: null });
+    expect((await post(data.revision)).status).toBe(409);
+    await cluster.pool.query('DELETE FROM app_opportunity_sources');
+    expect((await read()).data).toBeNull();
+    expect((await items()).total).toBe(0);
+  });
+
+  it('mantém exposições auditáveis fora de totais, temas e painel', async () => {
+    judge.mockResolvedValue({ ...decision, category: 'exposicao', answers: {} });
+    expect((await post((await read()).data.revision)).status).toBe(200);
+    expect((await items()).total).toBe(0);
+    expect((await items('attribution=exposicao')).total).toBe(1);
+    expect((await cluster.pool.query(themeBoardQuery().sql)).rowCount).toBe(0);
+    const response = await dashboard();
+    expect(response.status).toBe(200);
+    expect((await response.json()).data).toMatchObject({ pipeline: [], kpis: { opportunities: 0 } });
+  });
+
+  it('não grava após indisponibilidade ou edição concorrente', async () => {
+    const { data } = await read();
+    judge.mockRejectedValueOnce(new Error('detalhe privado'));
+    const failed = await post(data.revision);
+    expect(failed.status).toBe(502);
+    expect(await failed.text()).not.toContain('privado');
+    judge.mockImplementationOnce(async () => {
+      await cluster.pool.query("UPDATE app_opportunities SET pain='alterada'");
+      return decision;
+    });
+    expect((await post(data.revision)).status).toBe(409);
+    expect((await read()).data.result).toBeNull();
+    expect((await cluster.pool.query('SELECT * FROM app_opportunity_qualifications')).rowCount).toBe(0);
+  });
+});

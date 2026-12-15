@@ -1,3 +1,4 @@
+import { qualificationEnabled, qualificationSql } from '@/lib/qualification/query';
 import { THEME_ORDER, themeBoardQuery } from '@/lib/business-themes/board-query';
 import { opportunityFilters } from '@/lib/business-themes/opportunity-filters';
 import { NextRequest, NextResponse } from 'next/server';
@@ -15,6 +16,7 @@ interface AppOpportunityRow {
   pain: string;
   context: string | null;
   score: number;
+  qualification: unknown;
   type: string;
   subtype: string | null;
   generated_idea: string | null;
@@ -44,7 +46,7 @@ export async function GET(request: NextRequest) {
     const [res, count, counts] = await Promise.all([
       pool.query<AppOpportunityRow>(
       `${ranks} SELECT o.id, o.conversation_id, o.title, o.pain, o.context, o.score, o.type, o.subtype,
-              o.generated_idea, o.status, o.notes, o.created_at, o.priority,
+              ${qualificationSql()} AS qualification, o.generated_idea, o.status, o.notes, o.created_at, o.priority,
               (SELECT count(*)::int
                  FROM app_opportunity_sources s
                  JOIN conversations source_conversation
@@ -59,7 +61,7 @@ export async function GET(request: NextRequest) {
         ${where}
         ORDER BY ${byTheme ? `r.position ASC NULLS LAST,
           CASE o.priority WHEN 'alta' THEN 1 WHEN 'media' THEN 2 WHEN 'baixa' THEN 3 ELSE 4 END,
-          o.score DESC NULLS LAST, o.id` : 'o.created_at DESC, o.id DESC'}
+          ${qualificationEnabled() ? 'o.created_at DESC' : 'o.score DESC NULLS LAST'}, o.id` : 'o.created_at DESC, o.id DESC'}
         LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
       [...values, limit, offset]
       ),
@@ -77,6 +79,7 @@ export async function GET(request: NextRequest) {
         pain: r.pain,
         context: r.context,
         score: r.score,
+        qualification: qualificationEnabled() ? r.qualification : undefined,
         type: r.type,
         subtype: r.subtype ?? null,
         generatedIdea: r.generated_idea,
@@ -91,7 +94,7 @@ export async function GET(request: NextRequest) {
       }))
     );
 
-    return NextResponse.json({ data: cards, total: Number(count.rows[0]?.total ?? 0), counts: statusCounts(counts.rows), limit, offset });
+    return NextResponse.json({ data: cards, qualificationEnabled: qualificationEnabled(), total: Number(count.rows[0]?.total ?? 0), counts: statusCounts(counts.rows), limit, offset });
   } catch {
     console.error('Error fetching opportunities');
     return NextResponse.json({ error: 'Failed to fetch opportunities' }, { status: 500 });

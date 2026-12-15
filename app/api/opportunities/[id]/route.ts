@@ -1,3 +1,4 @@
+import { qualificationEnabled, qualificationSql } from '@/lib/qualification/query';
 import { NextRequest, NextResponse } from 'next/server';
 import { pool } from '@/lib/db';
 import { enrichWithConversation } from '@/lib/presentation/conversation-enrichment';
@@ -12,6 +13,7 @@ interface AppOpportunityRow {
   pain: string;
   context: string | null;
   score: number;
+  qualification: unknown;
   type: string;
   status: string;
   notes: string | null;
@@ -26,7 +28,7 @@ export async function GET(
     const { id } = await params;
 
     const res = await pool.query<AppOpportunityRow>(
-      `SELECT id, conversation_id, title, pain, context, score, type, status, notes, created_at
+      `SELECT id, conversation_id, title, pain, context, score, type, status, notes, created_at, ${qualificationSql()} AS qualification
          FROM app_opportunities o
         WHERE id = $1 AND ${opportunityHasEligibleSourceSql('o')}
         LIMIT 1`,
@@ -43,6 +45,7 @@ export async function GET(
         pain: r.pain,
         context: r.context,
         score: r.score,
+        qualification: qualificationEnabled() ? r.qualification : undefined,
         type: r.type,
         status: r.status,
         notes: r.notes,
