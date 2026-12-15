@@ -10,8 +10,7 @@ const port = 30000 + process.pid % 20000;
 const child = spawn(process.execPath, ['server.js'], {
   stdio: 'inherit', cwd,
   env: { NODE_ENV: 'production', PORT: String(port), HOSTNAME: '127.0.0.1',
-    NEXT_PUBLIC_SUPABASE_URL: 'https://demo.invalid', NEXT_PUBLIC_SUPABASE_ANON_KEY: 'test-only',
-    AUTH_SECRET: 'only-in-temporary-smoke-server-not-a-production-key' },
+    NEXT_PUBLIC_SUPABASE_URL: 'https://demo.invalid', NEXT_PUBLIC_SUPABASE_ANON_KEY: 'test-only' },
 });
 try {
   const url = `http://127.0.0.1:${port}`;

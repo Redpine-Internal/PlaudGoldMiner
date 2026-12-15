@@ -43,7 +43,7 @@
 - Estado de execução exposto ao front (loading/erro por agente).
 
 ### Fase C — Migrar Conversas (webhook 01)
-- Ingestão (MCP Plaud / upload / drive) → `POST` webhook 01 em vez de `transcription-processor.ts` local.
+- Ingestão (MCP Plaud / upload) → `POST` webhook 01 em vez de `transcription-processor.ts` local.
 - Telas de Conversas passam a ler `meetings`+`summaries` reais (via webhook de leitura a criar).
 
 ### Fase D — Migrar Oportunidades (webhook 02)

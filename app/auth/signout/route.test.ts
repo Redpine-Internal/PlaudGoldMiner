@@ -16,13 +16,13 @@ describe('encerramento da sessão', () => {
     expect(response.headers.get('location')).toBe('http://localhost/login');
   });
 
-  it('remove todos os fragmentos da sessão Drive sem apagar preferências', async () => {
+  it('mantém as preferências do navegador ao sair pelo Supabase', async () => {
     signOut.mockResolvedValue({ error: null });
     const input = request();
-    for (const name of ['__Secure-authjs.session-token.0','__Secure-authjs.session-token.1','theme']) input.cookies.set(name,'local');
+    input.cookies.set('theme', 'local');
     const response = await POST(input);
-    expect(response.cookies.getAll().map(c => c.name)).toEqual(['__Secure-authjs.session-token.0','__Secure-authjs.session-token.1']);
-    expect(response.cookies.getAll().every(c => c.maxAge === 0)).toBe(true);
+    expect(signOut).toHaveBeenCalledOnce();
+    expect(response.cookies.has('theme')).toBe(false);
   });
 
   it('não trata erro retornado pelo serviço como logout bem-sucedido', async () => {

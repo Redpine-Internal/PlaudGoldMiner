@@ -25,6 +25,4 @@ services:
       - .env
     environment:
       PORT: 8080
-      # URL pública deste ambiente — o Auth.js monta os callbacks a partir dela.
-      AUTH_URL: http://localhost:8090
     restart: unless-stopped

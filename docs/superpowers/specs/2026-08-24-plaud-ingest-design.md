@@ -7,7 +7,7 @@
 ## Objetivo
 
 Trazer gravações do Plaud direto para o banco Supabase (`meetings` + `summaries`),
-sem passar pelo Google Drive e **sem rodar IA**. A app apenas deposita o dado bruto.
+**sem rodar IA**. A app apenas deposita o dado bruto.
 O acionamento de análise (n8n ou local) fica para uma fase futura, decidida à parte.
 
 ## Decisões de design (do brainstorming)

@@ -23,13 +23,13 @@ Esta é a matriz funcional mínima do produto. Uma mudança visual pode reorgani
 | Área | Conteúdo e campos preservados | Ações essenciais |
 |---|---|---|
 | Dashboard | Resumo da semana; fila de trabalho; indicadores de conversas, negócios e conteúdos; projeto em andamento; conversas recentes; pipeline; temas; conversas por mês; demanda; evidência; cobertura. | Abrir a origem, continuar projeto e acessar cada coleção. |
-| Conversas | Título, resumo, tipo, status, data, duração e disponibilidade de resumo, transcrição e insights. No detalhe: áudio, participantes, tópicos, tags, transcrição integral e negócios detectados. | Buscar, filtrar, atualizar, sincronizar com Plaud, importar do Drive, criar conversa e analisar gravação. |
+| Conversas | Título, resumo, tipo, status, data, duração e disponibilidade de resumo, transcrição e insights. No detalhe: áudio, participantes, tópicos, tags, transcrição integral e negócios detectados. | Buscar, filtrar, atualizar, sincronizar com Plaud, enviar arquivo, criar conversa e analisar gravação. |
 | Novos Negócios | Título, dor, contexto, tipo, subtipo, score, status, recorrência/fontes, data e vínculo com a conversa. | Detectar, buscar, filtrar, alternar visão, agrupar por tema, priorizar, criar projeto e excluir. |
 | Conteúdos | Título, formato, subtipo, tema, abordagem/outline, menções, relevância, status, rascunho e fonte. | Gerar sugestões, buscar, filtrar, gerar/editar rascunho, avançar status, descartar e criar projeto. |
 | Projetos | Título, descrição, status, origem e data. No board: colunas, tarefas, tipo, detalhe e posição. | Criar, buscar, editar, arquivar, gerar tarefas, adicionar/renomear/excluir coluna, adicionar/excluir tarefa e mover etapa. |
 | Assuntos de Interesse | Título, tipo da fonte, trecho original, notas e data de marcação. | Abrir evidência e enriquecer a ideia. |
 | Clone | Histórico de mensagens, contexto consultado, oportunidades e conteúdos relacionados. | Perguntar, consultar a base, gerar insights, copiar, avaliar e regenerar. |
-| Configurações | Acento funcional, estados semânticos, superfície de trabalho e integrações Google Drive/n8n; no n8n, URL e chave de API. | Aplicar preferências, conectar, desconectar e verificar integrações. |
+| Configurações | Acento funcional, estados semânticos, superfície de trabalho e estado da conexão com o n8n. | Aplicar preferências e verificar a conexão. |
 | Perfil | Nome, e-mail e texto “Sobre você” usado como contexto do Clone. | Salvar dados da conta. |
 
 O detalhe é o mecanismo principal de progressive disclosure: listas podem resumir, desde que os campos completos continuem imediatamente acessíveis. Tabelas e boards mantêm sua estrutura integral em contêiner próprio quando necessário.

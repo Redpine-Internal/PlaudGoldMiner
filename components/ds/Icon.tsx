@@ -7,7 +7,6 @@ const _cache: Record<string, string> = {};
 const MAP: Record<string, string> = {
   x: "close",
   plus: "add-more",
-  "hard-drive": "cloud-upload",
   "refresh-cw": "reload",
   "loader-circle": "reload",
   "loader-2": "reload",

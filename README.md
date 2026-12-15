@@ -150,7 +150,6 @@ segredos de execução pelo Secret Manager. Os arquivos `.env*` ficam fora do pa
 | `NEXT_PUBLIC_SUPABASE_URL` | Cliente Supabase (embutida no bundle no build) |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Idem — pública por design |
 | `SUPABASE_URL_SISTEMA` · `SUPABASE_SERVICE_ROLE_KEY_SISTEMA` | Operações server-side |
-| `AUTH_SECRET` | Assinatura de sessão |
 | `AZURE_OPENAI_API_KEY` · `AZURE_OPENAI_RESOURCE_NAME` ou `AZURE_OPENAI_BASE_URL` · `AZURE_OPENAI_DEPLOYMENT` | Análise, redação e Clone |
 
 **Opcionais**
@@ -162,11 +161,10 @@ segredos de execução pelo Secret Manager. Os arquivos `.env*` ficam fora do pa
 | `N8N_BASE_URL` ou `N8N_WEBHOOK_URL` · `N8N_WEBHOOK_SECRET` | Integração n8n inativa. Informe apenas a origem HTTPS, sem caminho. Se usar ambos, precisam coincidir |
 | `INGEST_CRON_SECRET` | Segredo obrigatório da reconciliação agendada do Plaud |
 | `PLAUD_INGEST_MIN_INTERVAL_MS` | Intervalo mínimo entre detalhes do Plaud; padrão `1200` ms para respeitar 60 requisições/minuto |
-| `GOOGLE_CLIENT_ID` · `GOOGLE_CLIENT_SECRET` | Importação do Google Drive indisponível. **Não afeta o login** nem a ingestão do Plaud |
 | `AZURE_OPENAI_TPM` | Assume 10.000 tokens/minuto |
 
-Drive requer também `AUTH_SECRET` e callback OAuth `/api/auth/callback/google`.
-O Cloud Build atual não injeta as duas variáveis Google. O login principal usa Supabase.
+O login usa Supabase Auth. Para incluir transcrições, sincronize o Plaud ou use
+**Nova Conversa** na página de conversas para enviar um arquivo.
 O ping do n8n verifica apenas a comunicação com o destino configurado. O Plaud usa o
 token rotativo no banco. O arquivo do MCP é exclusivo do desenvolvimento local.
 
@@ -176,8 +174,8 @@ O perfil editorial e o acervo são compartilhados pelos operadores autorizados.
 Azure pode receber textos, títulos, fontes e o contexto selecionado no Clone.
 TypeSafe recebe os trechos necessários ao julgamento e os resultados públicos para
 avaliação de mercado. A pesquisa no Exa usa o termo de catálogo confirmado na tela.
-O Plaud recebe pedidos de inventário e detalhe. O Drive lista arquivos e fornece
-o documento escolhido após autorização. As rotas de anexos exigem sessão e usam
+O Plaud recebe pedidos de inventário e detalhe.
+As rotas de anexos exigem sessão e usam
 links assinados por 60 segundos. Mantenha o bucket `idea-enrichment` privado.
 
 Os recortes de negócios têm continuidade por data e ID. A recorrência vale dentro de
@@ -239,8 +237,7 @@ lib/
   ai/           cliente e serviços de IA
   db/           Drizzle: schema e conexão
   plaud/        ingestão: cliente, tokens, pipeline
-  drive/        importação do Google Drive
   n8n/          cliente dos webhooks
-  auth/         configuração do Auth.js
+  auth/         acesso, origem e cookies do Supabase
 docs/           PRD, ADRs, especificações
 ```

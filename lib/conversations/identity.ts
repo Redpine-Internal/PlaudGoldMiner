@@ -4,7 +4,7 @@ import { conversations } from '@/lib/db/schema';
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 export const isPlaudLink = (id: string) => /^(?:of_)?[0-9a-f]{32}$/i.test(id);
 
-/** O prefixo pertence ao protocolo Plaud. Nunca normalize IDs de Drive ou uploads. */
+/** O prefixo pertence ao protocolo Plaud. Preserve os IDs das demais origens. */
 export function normalizePlaudFileId(id: string) {
   return id.replace(/^of_/, '');
 }

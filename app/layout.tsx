@@ -1,6 +1,5 @@
 import type { Metadata, Viewport } from "next";
 import AppShell from "@/components/layout/AppShell";
-import { SessionProvider } from "@/components/auth";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -41,9 +40,7 @@ export default function RootLayout({
   return (
     <html lang="pt-BR">
       <body>
-        <SessionProvider>
-          <AppShell>{children}</AppShell>
-        </SessionProvider>
+        <AppShell>{children}</AppShell>
       </body>
     </html>
   );

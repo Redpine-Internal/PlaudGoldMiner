@@ -1,8 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import { Icon, Button } from "@/components/ds";
-import { signIn, signOut } from "next-auth/react";
-import { ApiError, fetchJson } from "@/lib/http";
+import { fetchJson } from "@/lib/http";
 import {
   ACCENTS,
   AUX_PRESETS,
@@ -27,33 +26,24 @@ interface N8nHealth {
 
 function IntegrationStatus() {
   const [n8n, setN8n] = useState<N8nHealth | null>(null);
-  const [drive, setDrive] = useState<"connected" | "disconnected" | "unavailable" | "error" | null>(null);
   const [checking, setChecking] = useState(true);
   const [error, setError] = useState("");
   const check = useCallback(async () => {
-    return Promise.all([
-      fetchJson<{ data: N8nHealth }>("/api/n8n/status")
-        .then((result) => setN8n(result.data))
-        .catch(() => { setN8n(null); setError("Não foi possível verificar o n8n."); }),
-      fetchJson("/api/drive/folders?pageSize=1")
-        .then(() => setDrive("connected"))
-        .catch((failure: unknown) => setDrive(failure instanceof ApiError && failure.status === 401 ? "disconnected" : failure instanceof ApiError && failure.status === 503 ? "unavailable" : "error")),
-    ]).finally(() => setChecking(false));
+    try {
+      const result = await fetchJson<{ data: N8nHealth }>("/api/n8n/status");
+      setN8n(result.data);
+    } catch {
+      setN8n(null);
+      setError("Não foi possível verificar o n8n.");
+    } finally {
+      setChecking(false);
+    }
   }, []);
 
   useEffect(() => { void check(); }, [check]);
   const n8nLabel = !n8n ? "Estado não confirmado" : !n8n.configured ? "Não configurado" : !n8n.reachable ? "Indisponível" : n8n.authOk === true ? "Conexão verificada" : n8n.authOk === false ? "Autenticação recusada" : "Autenticação não confirmada";
   return (
     <div style={{ display: "grid", gap: 16 }}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-        <span><Icon name="cloud-upload" size={20} /> Google Drive</span>
-        <span role="status">{checking ? "Verificando..." : drive === "connected" ? "Conectado" : drive === "disconnected" ? "Não conectado" : drive === "unavailable" ? "Integração não configurada no servidor" : "Falha na verificação"}</span>
-        {!checking && drive === "disconnected" ? <Button size="sm" variant="outline" onClick={() => void signIn("google", { callbackUrl: "/configuracoes" }).catch(() => setError("Não foi possível abrir a conexão com o Google."))}>Conectar Google Drive</Button> : null}
-        {!checking && drive === "connected" ? <Button size="sm" variant="outline" onClick={() => {
-          setChecking(true);
-          void signOut({ redirect: false }).then(() => check()).catch(() => { setError("Não foi possível desconectar o Google Drive."); setChecking(false); });
-        }}>Desconectar Google Drive</Button> : null}
-      </div>
       <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
         <span><Icon name="controls" size={20} /> n8n · automações</span>
         <span role="status">{checking ? "Verificando..." : n8nLabel}</span>
@@ -61,7 +51,7 @@ function IntegrationStatus() {
       {n8n ? <div style={{ overflowWrap: "anywhere" }}><p style={secDesc}>URL da instância: {n8n.baseUrl}</p><p style={secDesc}>Chave do webhook: {n8n.configured ? "Configurada no servidor (oculta)" : "Não configurada"}</p></div> : null}
       <p style={secDesc}>O n8n é configurado no servidor. Esta verificação consulta a conexão e a autenticação, não confirma a execução de cada automação. Para alterar ou remover a integração, solicite a atualização da configuração do servidor.</p>
       {error ? <p role="alert">{error}</p> : null}
-      <div><Button variant="outline" size="sm" icon="reload" disabled={checking} onClick={() => { setChecking(true); setError(""); void check(); }}>{checking ? "Verificando conexões..." : "Verificar conexões"}</Button></div>
+      <div><Button variant="outline" size="sm" icon="reload" disabled={checking} onClick={() => { setChecking(true); setError(""); void check(); }}>{checking ? "Verificando conexão..." : "Verificar conexão"}</Button></div>
     </div>
   );
 }
@@ -231,7 +221,7 @@ const ConfiguracoesPage = () => {
         </section>
 
         <section className="ds-card pgm-settings-section">
-          <div><h2 style={secTitle}>Integrações</h2><p style={secDesc}>Conecte fontes para processar conversas automaticamente.</p></div>
+          <div><h2 style={secTitle}>Integrações</h2><p style={secDesc}>Confira o estado da conexão com o n8n.</p></div>
           <div className="pgm-settings-controls">
           <IntegrationStatus />
           </div>

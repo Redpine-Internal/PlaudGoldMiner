@@ -16,7 +16,7 @@ SELECT m.id, m.title, m.meeting_date AS date, m.metadata->>'duration' AS duratio
  WHEN 'error' THEN 'erro' ELSE 'processado' END AS status,
  m.transcription, s.summary_text AS summary, m.metadata->>'topics' AS topics,
  COALESCE(m.metadata->>'participants',m.participants::text) AS participants, m.metadata->>'tags' AS tags,
- CASE WHEN m.source IN ('drive','upload') THEN m.source ELSE 'plaud' END AS source,
+ CASE WHEN m.source IN ('legacy','upload') THEN m.source ELSE 'plaud' END AS source,
  COALESCE(m.metadata->>'plaud_file_id',m.metadata->>'source_file_id') AS source_file_id,
  m.created_at, m.updated_at
 FROM meetings m LEFT JOIN LATERAL (

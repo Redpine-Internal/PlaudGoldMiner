@@ -8,7 +8,8 @@ const { query, responses } = vi.hoisted(() => {
 vi.mock('@/lib/db', () => ({ pool: { query }, db: {} }));
 vi.mock('@/lib/presentation/conversation-enrichment', () => ({ enrichWithConversation: async (rows: unknown[]) => rows }));
 
-import { GET as conversations } from '@/app/api/conversations/route';
+import { conversationCreateSchema } from '@/lib/validators/conversation';
+import { GET as conversations, POST as createConversation } from '@/app/api/conversations/route';
 import { GET as contents } from '@/app/api/contents/route';
 import { GET as opportunities } from '@/app/api/opportunities/route';
 import { GET as projects } from '@/app/api/projects/route';
@@ -85,6 +86,18 @@ describe('filtros globais e contadores', () => {
 });
 
 describe('acervo unificado de conversas', () => {
+  it('aceita novas conversas apenas do Plaud ou de upload manual', async () => {
+    expect(conversationCreateSchema.shape.source.options).toEqual(['plaud', 'upload']);
+    const response = await createConversation(new NextRequest('http://localhost/api/conversations', {
+      method: 'POST', body: JSON.stringify({
+        title: 'Reunião', date: '2026-12-15', type: 'reuniao', source: 'legacy',
+      }),
+    }));
+    expect(response.status).toBe(400);
+    expect((await response.json()).details).toContainEqual(expect.objectContaining({ path: 'source' }));
+    expect(query).not.toHaveBeenCalled();
+  });
+
   it('formata milissegundos do Plaud sem reinterpretar duração legada ou de upload', async () => {
     const data = [
       { id: 'plaud-ms', source: 'plaud', duration: '3415000' },
@@ -93,7 +106,7 @@ describe('acervo unificado de conversas', () => {
       { id: 'plaud-readable', source: 'plaud', duration: '1h 2min' },
       { id: 'empty', source: 'plaud', duration: null },
       { id: 'upload', source: 'upload', duration: '3415000' },
-      { id: 'drive', source: 'drive', duration: '01:02:03' },
+      { id: 'legacy', source: 'legacy', duration: '01:02:03' },
     ];
     responses.push({ rows: data }, { rows: [{ total: '7' }] });
     const response = await conversations(request('/api/conversations'));
@@ -103,10 +116,10 @@ describe('acervo unificado de conversas', () => {
     ]);
   });
 
-  it('devolve uploads, Drive e identificador Plaud sem substituir os ids locais', async () => {
+  it('preserva os IDs locais de uploads, registros legados e gravações Plaud', async () => {
     const data = [
       { id: 'upload-local', source: 'upload', sourceFileId: null, hasTranscription: true },
-      { id: 'drive-local', source: 'drive', sourceFileId: 'drive-file' },
+      { id: 'legacy-local', source: 'legacy', sourceFileId: 'old-file' },
       { id: 'plaud-local', source: 'plaud', sourceFileId: 'a'.repeat(32) },
     ];
     responses.push({ rows: data }, { rows: [{ total: '258' }] });

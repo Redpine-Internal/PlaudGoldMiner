@@ -963,7 +963,7 @@ Importar no topo:
 import { SyncPlaudButton } from "@/components/SyncPlaudButton";
 ```
 
-No cabeçalho da página (o bloco onde ficam os botões de Upload/Drive), adicionar ao lado deles:
+No cabeçalho da página (o bloco onde ficam os controles de upload), adicionar ao lado deles:
 
 ```tsx
 <SyncPlaudButton onDone={() => mutate()} />

@@ -30,7 +30,6 @@ Este é um epic de infraestrutura que habilita todos os demais épicos - sem a b
 ### Out of Scope
 
 - ❌ Upload de arquivos (Epic 2)
-- ❌ Google OAuth / Drive integration (Epic 2)
 - ❌ UI de conversas com dados reais (Epic 3)
 - ❌ Processamento de oportunidades (Epic 4)
 - ❌ Cross-conversation intelligence (Epic 5)
@@ -104,7 +103,7 @@ export const conversations = sqliteTable('conversations', {
   topics: text('topics'),           // JSON array
   participants: text('participants'), // JSON array
   tags: text('tags'),               // JSON array
-  source: text('source', { enum: ['plaud', 'drive', 'upload'] }).notNull(),
+  source: text('source', { enum: ['plaud', 'upload'] }).notNull(),
   sourceFileId: text('source_file_id'),
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull().default(sql`(strftime('%s', 'now'))`),
   updatedAt: integer('updated_at', { mode: 'timestamp' }).notNull().default(sql`(strftime('%s', 'now'))`),
@@ -221,7 +220,7 @@ Content-Type: application/json
   duration?: string,
   type: 'reuniao' | 'treinamento' | 'informal' | 'outro',
   transcription?: string,
-  source: 'plaud' | 'drive' | 'upload',
+  source: 'plaud' | 'upload',
   sourceFileId?: string
 }
 

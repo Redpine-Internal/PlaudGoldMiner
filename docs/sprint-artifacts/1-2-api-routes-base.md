@@ -110,7 +110,7 @@ export const conversationCreateSchema = z.object({
   duration: z.string().optional(),
   type: z.enum(['reuniao', 'treinamento', 'informal', 'outro']),
   transcription: z.string().optional(),
-  source: z.enum(['plaud', 'drive', 'upload']),
+  source: z.enum(['plaud', 'upload']),
   sourceFileId: z.string().optional(),
 });
 

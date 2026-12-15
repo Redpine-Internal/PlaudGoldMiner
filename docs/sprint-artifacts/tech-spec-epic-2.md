@@ -9,8 +9,7 @@ Status: Draft
 
 ## Overview
 
-O Epic 2 implementa a funcionalidade principal do Andresa AI: permitir que usuários façam upload de transcrições, processem-nas com IA, e importem arquivos do Google Drive. Este é o primeiro epic com funcionalidade real para o usuário final.
-
+O fluxo recebe transcrições por upload e processa conversas elegíveis com IA.
 Este epic transforma o backend implementado no Epic 1 em uma experiência funcional de ingestão de dados.
 
 ## Objectives and Scope
@@ -20,8 +19,6 @@ Este epic transforma o backend implementado no Epic 1 em uma experiência funcio
 - ✅ Upload de arquivos .txt e .json via drag-and-drop
 - ✅ Validação de formato e tamanho (máx 10MB)
 - ✅ Processamento assíncrono com indicador de progresso
-- ✅ Autenticação Google OAuth para Drive
-- ✅ Importação de arquivos do Google Drive
 - ✅ Metadados e categorização de conversas
 - ✅ Integração com AI processing do Epic 1
 
@@ -36,8 +33,6 @@ Este epic transforma o backend implementado no Epic 1 em uma experiência funcio
 | Componente | Decisão Arquitetural | ADR |
 |------------|---------------------|-----|
 | File Upload | react-dropzone | Decision Summary |
-| Auth | NextAuth.js v5 | ADR-004 |
-| Drive API | Google Drive API v3 | Decision Summary |
 | Processing | Inline with streaming | ADR-005 |
 
 **Estrutura de arquivos a criar:**
@@ -49,24 +44,10 @@ components/
     ├── FilePreview.tsx
     └── UploadProgress.tsx
 
-lib/
-├── auth/
-│   └── config.ts           # NextAuth.js config
-└── drive/
-    └── client.ts           # Google Drive API
-
 app/api/
-├── auth/
-│   └── [...nextauth]/
-│       └── route.ts
-├── conversations/
-│   └── upload/
-│       └── route.ts        # Multipart upload handler
-└── drive/
-    ├── files/
-    │   └── route.ts        # List/search files
-    └── import/
-        └── route.ts        # Import from Drive
+└── conversations/
+    └── upload/
+        └── route.ts        # Multipart upload handler
 ```
 
 ## Detailed Design
@@ -109,57 +90,6 @@ Response 413: { error: string } // file too large
 - "Extraindo insights..." (50-90%)
 - "Finalizando..." (90-100%)
 
-### Story 2.3: Autenticação Google OAuth
-
-**NextAuth.js Configuration:**
-```typescript
-// lib/auth/config.ts
-import NextAuth from 'next-auth';
-import Google from 'next-auth/providers/google';
-
-export const { handlers, auth, signIn, signOut } = NextAuth({
-  providers: [
-    Google({
-      clientId: process.env.GOOGLE_CLIENT_ID,
-      clientSecret: process.env.GOOGLE_CLIENT_SECRET,
-      authorization: {
-        params: {
-          scope: 'openid email profile https://www.googleapis.com/auth/drive.readonly',
-          access_type: 'offline',
-          prompt: 'consent',
-        },
-      },
-    }),
-  ],
-  callbacks: {
-    async jwt({ token, account }) {
-      if (account) {
-        token.accessToken = account.access_token;
-        token.refreshToken = account.refresh_token;
-      }
-      return token;
-    },
-    async session({ session, token }) {
-      session.accessToken = token.accessToken;
-      return session;
-    },
-  },
-});
-```
-
-### Story 2.4: Importar do Google Drive
-
-**API Routes:**
-```typescript
-// GET /api/drive/files
-// Query: ?q=name contains '.txt'&pageSize=50
-// Response: { files: DriveFile[], nextPageToken?: string }
-
-// POST /api/drive/import
-// Body: { fileIds: string[] }
-// Response: { imported: Conversation[], errors: ImportError[] }
-```
-
 ### Story 2.5: Metadados e Tipo de Conversa
 
 **Metadata Form Fields:**
@@ -176,25 +106,9 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
 ```json
 {
   "dependencies": {
-    "next-auth": "^5.0.0-beta.25",
-    "react-dropzone": "^14.3.5",
-    "googleapis": "^144.0.0"
+    "react-dropzone": "^14.3.5"
   }
 }
-```
-
-### Environment Variables
-
-```bash
-# .env.local (add to existing)
-
-# Google OAuth
-GOOGLE_CLIENT_ID=...apps.googleusercontent.com
-GOOGLE_CLIENT_SECRET=GOCSPX-...
-
-# NextAuth
-NEXTAUTH_SECRET=random-32-char-string
-NEXTAUTH_URL=http://localhost:3000
 ```
 
 ## Acceptance Criteria Summary
@@ -212,19 +126,6 @@ NEXTAUTH_URL=http://localhost:3000
 - AC-2.2.3: Resumo, tópicos, participantes extraídos
 - AC-2.2.4: Oportunidades detectadas e salvas
 - AC-2.2.5: Conversa aparece na lista após processamento
-
-### Story 2.3: Autenticação Google OAuth
-- AC-2.3.1: Botão "Conectar Google Drive" funciona
-- AC-2.3.2: Fluxo OAuth redireciona corretamente
-- AC-2.3.3: Token armazenado após autorização
-- AC-2.3.4: Indicador "Google Drive conectado ✓"
-- AC-2.3.5: Pode desconectar a qualquer momento
-
-### Story 2.4: Importar do Google Drive
-- AC-2.4.1: Lista arquivos do Drive (.txt, .json)
-- AC-2.4.2: Pode navegar pastas
-- AC-2.4.3: Seleciona múltiplos arquivos
-- AC-2.4.4: Importa e processa automaticamente
 
 ### Story 2.5: Metadados e Tipo de Conversa
 - AC-2.5.1: Formulário de metadados funciona
@@ -253,8 +154,6 @@ NEXTAUTH_URL=http://localhost:3000
 
 ### Manual Testing
 - Upload various file types and sizes
-- Test OAuth flow end-to-end
-- Import from Drive with different file types
 - Verify processing completes correctly
 
 ### Edge Cases
@@ -262,8 +161,6 @@ NEXTAUTH_URL=http://localhost:3000
 - Very large files (>10MB)
 - Invalid JSON format
 - Network interruption during upload
-- OAuth token expiration
-- Drive API rate limits
 
 ---
 

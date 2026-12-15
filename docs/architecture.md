@@ -15,7 +15,7 @@
 - **Backend:** Next.js API Routes + Server Actions
 - **Database:** Drizzle ORM + Turso (SQLite edge)
 - **AI:** Vercel AI SDK + Claude (Anthropic)
-- **Auth:** NextAuth.js v5 (Google OAuth para Drive)
+- **Auth:** Supabase Auth
 
 ---
 
@@ -26,7 +26,7 @@
 | Database ORM | Drizzle ORM | Type-safe, leve, serverless-friendly |
 | Database Provider | Turso (SQLite edge) | Free tier generoso, edge-native, simples |
 | AI Provider | Vercel AI SDK + Claude | Melhor para textos longos, streaming nativo |
-| Auth | NextAuth.js v5 | Google OAuth para Drive, sem user auth |
+| Auth | Supabase Auth | Login e sessão dos operadores |
 | Validation | Zod | Padrão com shadcn/ui, runtime + types |
 | Data Fetching | TanStack Query v5 | Cache, mutations, optimistic updates |
 | File Upload | react-dropzone | Drag-and-drop, validação, leve |
@@ -56,9 +56,6 @@ ehs-insights/
 │   │   └── page.tsx                  # Configurações (placeholder → implementar)
 │   │
 │   └── api/                          # ← NOVO: API Routes
-│       ├── auth/
-│       │   └── [...nextauth]/
-│       │       └── route.ts          # NextAuth.js handler
 │       ├── conversations/
 │       │   ├── route.ts              # GET (list), POST (create)
 │       │   ├── [id]/
@@ -75,13 +72,8 @@ ehs-insights/
 │       │       └── route.ts          # GET, PATCH
 │       ├── clone/
 │       │   └── route.ts              # GET updates
-│       ├── process/
-│       │   └── route.ts              # POST trigger AI processing
-│       └── drive/
-│           ├── auth/
-│           │   └── route.ts          # OAuth callback
-│           └── import/
-│               └── route.ts          # POST import from Drive
+│       └── process/
+│           └── route.ts              # POST trigger AI processing
 │
 ├── components/
 │   ├── ui/                           # shadcn/ui (existente)
@@ -125,10 +117,8 @@ ehs-insights/
 │   │   │   └── generate-summary.ts
 │   │   └── processors/
 │   │       └── conversation-processor.ts
-│   ├── auth/                         # ← NOVO
-│   │   └── config.ts                 # NextAuth.js config
-│   ├── drive/                        # ← NOVO
-│   │   └── client.ts                 # Google Drive API
+│   ├── auth/                         # Acesso dos operadores
+│   ├── supabase/                     # Clientes de autenticação
 │   └── validators/                   # ← NOVO
 │       ├── conversation.ts           # Zod schemas
 │       ├── opportunity.ts
@@ -163,13 +153,11 @@ ehs-insights/
 - `app/api/conversations/route.ts` - CRUD
 
 ### Epic 2: Ingestão de Transcrições
-**Stories:** E2-S1, E2-S2, E2-S3, E2-S4, E2-S5
+**Stories:** E2-S1, E2-S2, E2-S5
 **Arquivos:**
 - `components/upload/*` - Upload UI
 - `app/api/conversations/upload/route.ts` - Upload handler
-- `lib/auth/config.ts` - NextAuth config
-- `app/api/drive/*` - Drive integration
-- `lib/drive/client.ts` - Drive API
+- `app/api/plaud/` - Sincronização do Plaud
 
 ### Epic 3: Visualização de Conversas
 **Stories:** E3-S1, E3-S2, E3-S3, E3-S4
@@ -220,7 +208,7 @@ export const conversations = sqliteTable('conversations', {
   topics: text('topics'),                    // JSON array of topics extracted by AI
   participants: text('participants'),        // JSON array of participant names (FR-2.3)
   tags: text('tags'),                        // JSON array of user-defined tags (FR-1.5)
-  source: text('source', { enum: ['plaud', 'drive', 'upload'] }).notNull(),
+  source: text('source', { enum: ['plaud', 'upload'] }).notNull(),
   sourceFileId: text('source_file_id'),
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull().default(sql`(strftime('%s', 'now'))`),
   updatedAt: integer('updated_at', { mode: 'timestamp' }).notNull().default(sql`(strftime('%s', 'now'))`),
@@ -385,7 +373,7 @@ export const conversationCreateSchema = z.object({
   duration: z.string().optional(),
   type: z.enum(['reuniao', 'treinamento', 'informal', 'outro']),
   transcription: z.string().optional(),
-  source: z.enum(['plaud', 'drive', 'upload']),
+  source: z.enum(['plaud', 'upload']),
   sourceFileId: z.string().optional(),
 });
 
@@ -470,13 +458,9 @@ TURSO_AUTH_TOKEN=eyJ...
 # AI (Anthropic)
 ANTHROPIC_API_KEY=sk-ant-...
 
-# Auth (Google OAuth)
-GOOGLE_CLIENT_ID=...apps.googleusercontent.com
-GOOGLE_CLIENT_SECRET=GOCSPX-...
-
-# NextAuth
-NEXTAUTH_SECRET=random-32-char-string
-NEXTAUTH_URL=http://localhost:3000
+# Autenticação do Supabase
+NEXT_PUBLIC_SUPABASE_URL=...
+NEXT_PUBLIC_SUPABASE_ANON_KEY=...
 ```
 
 ---
@@ -512,12 +496,6 @@ PATCH  /api/contents/:id            → Content (update status)
 POST   /api/process                 → { jobId, status } (trigger AI)
 ```
 
-### Drive Integration
-```
-GET    /api/drive/auth              → Redirect to OAuth
-POST   /api/drive/import            → Conversation[] (import files)
-```
-
 ---
 
 ## Architectural Decision Records (ADRs)
@@ -551,16 +529,6 @@ POST   /api/drive/import            → Conversation[] (import files)
 - (+) Hooks padronizados para toda equipe
 - (+) DevTools para debug
 - (-) Mais uma dependência (mas vale a pena)
-
-### ADR-004: NextAuth.js v5 para Google OAuth
-**Status:** Accepted
-**Context:** Precisamos de OAuth com Google Drive, mas não de auth de usuário
-**Decision:** NextAuth.js v5 apenas para obter tokens do Drive
-**Consequences:**
-- (+) Gerencia refresh tokens automaticamente
-- (+) Padrão da indústria para Next.js
-- (+) Pode evoluir para user auth se necessário
-- (-) "Overkill" para só Drive, mas simplifica futuro
 
 ### ADR-005: Inline Processing (MVP)
 **Status:** Accepted

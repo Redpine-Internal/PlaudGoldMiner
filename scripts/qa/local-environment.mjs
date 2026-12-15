@@ -6,7 +6,7 @@ export const QA_DATABASE_URL = 'postgresql://pgm_qa@127.0.0.1:55432/pgm_qa?sslmo
 
 export async function configureQaEnvironment() {
   for (const key of Object.keys(process.env)) {
-    if (/^(?:AZURE_OPENAI_|EXA_|TYPESAFE_|SUPABASE_|GOOGLE_|AUTH_SECRET|N8N_|PLAUD_|NEXT_PUBLIC_SUPABASE_)/.test(key)) {
+    if (/^(?:AZURE_OPENAI_|EXA_|TYPESAFE_|SUPABASE_|N8N_|PLAUD_|NEXT_PUBLIC_SUPABASE_)/.test(key)) {
       process.env[key] = '';
     }
   }
@@ -23,7 +23,6 @@ export async function configureQaEnvironment() {
   // Sem credenciais dos provedores no processo de QA.
   process.env.SUPABASE_URL_SISTEMA = '';
   process.env.SUPABASE_SERVICE_ROLE_KEY_SISTEMA = '';
-  process.env.AUTH_URL = 'http://localhost:3100';
   const client = new pg.Client({ connectionString: QA_DATABASE_URL });
   await client.connect();
   try {

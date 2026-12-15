@@ -542,10 +542,8 @@ main h2 {
 
 .ds-modal-backdrop { background: rgb(24 19 14 / 52%); backdrop-filter: none; }
 .ds-modal { width: min(88vw, 880px); max-width: 880px; margin: 16px; padding: 24px; border-radius: 6px; background: #fff; box-shadow: none; }
-.pgm-upload-modal,
-.pgm-drive-modal { max-height: 92dvh; overflow-y: auto; border: 0 !important; background: #fff !important; box-shadow: none !important; }
+.pgm-upload-modal { max-height: 92dvh; overflow-y: auto; border: 0 !important; background: #fff !important; box-shadow: none !important; }
 .ds-modal .ds-btn { white-space: normal; overflow-wrap: anywhere; height: auto; }
-.pgm-drive-picker { max-height: min(500px, 72dvh); }
 .menu { min-width: 220px; padding: 6px; border: 1px solid var(--app-hair); border-radius: 6px; background: #fff; box-shadow: none; }
 .menu a { min-height: 44px; gap: 10px; padding: 10px 12px; border-radius: 4px; color: var(--app-ink); font: 500 14px/20px var(--fontFamily); }
 .menu a:hover { background: var(--app-surface-soft); color: var(--app-ink); }
@@ -1218,8 +1216,6 @@ main h2 {
   .ds-card { padding: 16px; }
   .ds-modal-root { align-items: flex-end; }
   .ds-modal { width: 100%; max-width: none; max-height: 92dvh; margin: 0; padding: 20px 16px calc(16px + env(safe-area-inset-bottom)); border-radius: 6px 6px 0 0; overflow-y: auto; }
-  .pgm-drive-modal { padding: 0 0 env(safe-area-inset-bottom); }
-  .pgm-drive-picker { height: min(620px, 82dvh); max-height: 82dvh; }
   .output-panel { width: 100% !important; border-left: 0 !important; }
   .pgm-page-intro { margin-bottom: 22px; }
   .pgm-command-bar {

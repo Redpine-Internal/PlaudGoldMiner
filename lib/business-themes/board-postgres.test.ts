@@ -42,7 +42,7 @@ describe.skipIf(!postgresAvailable)('painel, acervo e temas no mesmo PostgreSQL 
     await pg.pool.query(`
       TRUNCATE app_business_themes, app_opportunities, meetings, app_theme_changes CASCADE;
       INSERT INTO meetings(id,title,transcription,meeting_date,source,status,metadata) VALUES
-        ('${firstMeeting}','Drive','Discussão A',current_date,'drive','summarized','{"source_file_id":"drive-file"}'),
+        ('${firstMeeting}','Arquivo','Discussão A',current_date,'upload','summarized','{"source_file_id":"upload-file"}'),
         ('${secondMeeting}','Reunião','Discussão B',current_date - 1,'plaud','summarized','{}');
       INSERT INTO app_business_themes(id,name,status,slug)
         VALUES ('a','Prioridade','priorizado','prioridade'),('b','Frequente','ativo','frequente');

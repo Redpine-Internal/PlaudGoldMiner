@@ -15,7 +15,7 @@ export const conversationCreateSchema = z.object({
   topics: z.array(z.string()).optional(),
   participants: z.array(z.string()).optional(),
   tags: z.array(z.string()).optional(),
-  source: z.enum(['plaud', 'drive', 'upload']),
+  source: z.enum(['plaud', 'upload']),
   sourceFileId: z.string().optional(),
 });
 

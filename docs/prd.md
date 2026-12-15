@@ -87,7 +87,7 @@ O produto é bem-sucedido quando:
 
 ### Fontes de Dados **[IMPLEMENTADO]**
 - **Plaud:** Gravador que processa áudio e gera transcrições. Fonte primária, via API REST com varredura completa e idempotente.
-- **Google Drive:** Via alternativa, para transcrições que não vieram do gravador. Opcional — o pipeline do Plaud não depende dele em nenhum ponto.
+- **Upload manual** pelo botão Nova Conversa para transcrições em arquivo.
 
 ### Sistemas Externos **[IMPLEMENTADO]**
 - **n8n:** Pipeline de embeddings e agentes, sobre o mesmo Postgres. Comunicação por webhooks autenticados (`x-plaude-api-key`). O app nunca fala com o Postgres do n8n diretamente.
@@ -102,7 +102,7 @@ O produto é bem-sucedido quando:
 │ (primário)  │      │     ┌──────────────────┐     ┌──────────────────┐
 └─────────────┘      ├────▶│   EHS Insights   │◀───▶│ Supabase Postgres│
 ┌─────────────┐      │     │  ingestão + IA   │     │  (compartilhado) │
-│Google Drive │──────┘     └──────────────────┘     └──────────────────┘
+│   Upload    │──────┘     └──────────────────┘     └──────────────────┘
 │ (opcional)  │              │        │   │                   ▲
 └─────────────┘              │        │   │ webhooks          │
                   prosa      │        │   └──────────────┐    │
@@ -136,7 +136,7 @@ O MVP foca em entregar valor imediato com o mínimo de complexidade técnica.
 | Área | Funcionalidade | Prioridade | Descrição |
 |------|----------------|------------|-----------|
 | **Ingestão** | Varredura automática da API do Plaud | P0 | **[IMPLEMENTADO]** Reconciliação diária + botão de sync manual; idempotente |
-| **Ingestão** | Importar do Google Drive | P0 | **[IMPLEMENTADO]** Via alternativa, para transcrições que não vieram do gravador |
+| **Ingestão** | Enviar transcrição em arquivo | P0 | **[IMPLEMENTADO]** Via alternativa, para transcrições que não vieram do gravador |
 | **Processamento** | Extração de insights via IA | P0 | **[IMPLEMENTADO]** Azure OpenAI com saída estruturada (Zod) |
 | **Conversas** | Lista e detalhes | P0 | **[IMPLEMENTADO]** 257 conversas ingeridas |
 | **Oportunidades** | Detecção + qualificação | P0 | **[IMPLEMENTADO]** Separa oportunidade real de padrão observado |
@@ -162,15 +162,11 @@ Fluxo Principal (Plaud):
 5. Insights qualificados viram oportunidades reais; os demais, padrões observados
 6. Andresa prioriza, gera pauta de conteúdo ou abre projeto
 
-Fluxo Alternativo (Google Drive):
-1. Transcrição que não veio do Plaud está no Drive
-2. Andresa conecta o Drive (OAuth) e seleciona o arquivo
-3. Sistema processa e o material entra no mesmo pipeline
+Envio manual
+1. Em Conversas, selecione Nova Conversa e envie a transcrição.
+2. Confira os metadados e escolha o tipo de conversa.
+3. Salve para iniciar a análise quando o tipo for elegível.
 ```
-
-> A ingestão manual por upload de arquivo, prevista no PRD original, foi substituída pela
-> varredura automática da API do Plaud. O "export para Clone" foi substituído pelo Clone
-> como chat interno sobre a base.
 
 ### 🚀 Growth Scope (Pós-MVP)
 
@@ -203,8 +199,6 @@ Fluxo Alternativo (Google Drive):
 | FR-1.3 | Sistema deve extrair metadados (data, duração, participantes se disponível) | P0 |
 | FR-1.4 | Sistema deve exibir progresso do upload/processamento | P0 |
 | FR-1.5 | Sistema deve permitir associar tags/tipo à conversa (reunião, treinamento, informal) | P1 |
-| FR-1.6 | Sistema deve permitir importar arquivos do Google Drive (fallback) | P0 |
-| FR-1.7 | Sistema deve autenticar com Google OAuth para acesso ao Drive | P0 |
 
 ### FR-2: Processamento IA
 
@@ -528,8 +522,7 @@ interface Opportunity {
 | **Projetos** | `/api/projects` · `/[id]` · `/[id]/columns` · `/[id]/generate` · `/[id]/tasks` · `/api/tasks/[id]` · `/api/columns/[id]` | Quadro de tarefas com geração por IA |
 | **Enriquecimento** | `/api/enrichment` · `/interesting` · `/reference` · `/upload` | Assuntos de interesse e material de referência |
 | **Clone** | `/api/clone/chat` | Chat com streaming sobre a base |
-| **Drive** | `/api/drive/files` · `/folders` · `/import` | Importação alternativa |
-| **Outros** | `/api/dashboard` · `/api/profile` · `/api/export` · `/api/process` · `/api/n8n/status` · `/api/auth/[...nextauth]` | — |
+| **Outros** | `/api/dashboard` · `/api/profile` · `/api/export` · `/api/process` · `/api/n8n/status` | — |
 
 Todas exigem sessão, exceto `/api/plaud/ingest` com o header `x-ingest-secret` correto
 (usado pelo cron) e as rotas de autenticação.

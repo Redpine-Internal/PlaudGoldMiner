@@ -3,7 +3,6 @@ import { Suspense, useState, useMemo } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import useSWR, { useSWRConfig } from "swr";
 import { UploadModal } from "@/components/upload";
-import { DriveImportModal } from "@/components/drive";
 import { SyncPlaudButton } from "@/components/SyncPlaudButton";
 import { Button, SearchInput, FilterChip, EmptyState, Icon, Pagination, Skeleton, StatusBadge } from "@/components/ds";
 import { conversationExcerpt } from "@/lib/presentation/summary-excerpt";
@@ -144,7 +143,6 @@ const ConversasView = ({ initialSearch, queue }: { initialSearch: string; queue:
   const isMobile = useIsMobile();
 
   const [uploadOpen, setUploadOpen] = useState(false);
-  const [driveOpen, setDriveOpen] = useState(false);
   const [source, setSource] = useState<"acervo" | "plaud">("acervo");
   const livePlaud = source === "plaud";
   // Busca global: a toolbar navega para /conversas?q=... — o ?q= é o valor
@@ -213,15 +211,12 @@ const ConversasView = ({ initialSearch, queue }: { initialSearch: string; queue:
   return (
     <div className="pgm-conversations-page">
       <header className="pgm-page-intro">
-        <p className="pgm-page-eyebrow">Biblioteca de evidências · Plaud (principal) · Drive (alternativa)</p>
+        <p className="pgm-page-eyebrow">Biblioteca de evidências · Plaud e arquivos enviados</p>
         <h1>Conversas</h1>
       </header>
       <div className="pgm-command-bar">
         <Button variant="secondary" icon="refresh-cw" iconSpin={isValidating} title="Atualizar lista" onClick={refresh} />
         <SyncPlaudButton onDone={imported} />
-        <Button variant="secondary" icon="hard-drive" onClick={() => setDriveOpen(true)}>
-          Importar do Drive
-        </Button>
         <Button icon="plus" onClick={() => setUploadOpen(true)}>
           Nova Conversa
         </Button>
@@ -377,7 +372,7 @@ const ConversasView = ({ initialSearch, queue }: { initialSearch: string; queue:
               ? "Não há gravações nesta página do Plaud. Volte à página anterior ou atualize a lista."
               : hasFilters
               ? "Nenhuma conversa corresponde aos filtros selecionados. Tente ajustar os filtros."
-              : "Parece que você ainda não tem nenhuma conversa processada. Faça upload de uma transcrição ou importe do Google Drive para começar."
+              : "Sincronize com o Plaud ou envie uma transcrição em “Nova Conversa” para começar."
           }
         />
       )}
@@ -389,7 +384,6 @@ const ConversasView = ({ initialSearch, queue }: { initialSearch: string; queue:
       </div> : null}
 
       <UploadModal isOpen={uploadOpen} onClose={() => setUploadOpen(false)} onSuccess={imported} />
-      {driveOpen && <DriveImportModal isOpen onClose={() => setDriveOpen(false)} onSuccess={imported} />}
     </div>
   );
 };

@@ -181,13 +181,13 @@ describe.skipIf(!postgresAvailable)('sincronização e identidade no PostgreSQL 
     expect(classify).toHaveBeenCalledTimes(2);
   });
 
-  it('não une Drive a Plaud por um ID hexadecimal e resolve o vínculo externo antes e após ingestão', async () => {
+  it('não une uma origem legada ao Plaud por um ID hexadecimal e resolve o vínculo externo antes e após ingestão', async () => {
     const { pool } = cluster;
-    const { rows: [drive] } = await pool.query(
-      `INSERT INTO meetings(title,transcription,source,metadata) VALUES ('Drive','Texto','drive',
+    const { rows: [legacy] } = await pool.query(
+      `INSERT INTO meetings(title,transcription,source,metadata) VALUES ('Arquivo','Texto','legacy',
        jsonb_build_object('source_file_id',$1::text)) RETURNING id`, [key]);
     const { GET } = await import('@/app/api/conversations/[id]/route');
-    expect(await (await GET(request(), params(key))).json()).toMatchObject({ data: { source: 'drive', id: drive.id } });
+    expect(await (await GET(request(), params(key))).json()).toMatchObject({ data: { source: 'legacy', id: legacy.id } });
     expect(remote).not.toHaveBeenCalled();
     remote.mockResolvedValue(Response.json(file));
     expect(await (await GET(request('?source=plaud'), params(file.id))).json()).toMatchObject({
@@ -199,7 +199,7 @@ describe.skipIf(!postgresAvailable)('sincronização e identidade no PostgreSQL 
     expect(await (await GET(request('?source=plaud'), params(key))).json()).toMatchObject({
       data: { source: 'plaud', id: local.meetingId },
     });
-    expect(await (await GET(request(), params(drive.id))).json()).toMatchObject({ data: { source: 'drive' } });
+    expect(await (await GET(request(), params(legacy.id))).json()).toMatchObject({ data: { source: 'legacy' } });
   });
 
   it('não cria registros se ultrapassar o limite, mesmo quando a execução se repete', async () => {

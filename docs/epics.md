@@ -18,26 +18,24 @@ Este documento fornece a decomposição completa de épicos e stories para o And
 | Épico | Nome | Stories | Prioridade | Valor Entregue |
 |-------|------|---------|------------|----------------|
 | 1 | Foundation & Backend Core | 3 | P0 | Base técnica para o MVP |
-| 2 | Ingestão de Transcrições | 5 | P0 | Upload e processamento funcionais |
+| 2 | Ingestão de Transcrições | 3 | P0 | Upload e processamento funcionais |
 | 3 | Visualização de Conversas | 4 | P0 | Ver e navegar conversas |
 | 4 | Gestão de Oportunidades | 4 | P0 | Gerenciar oportunidades detectadas |
 | 5 | Cross-Conversation Intelligence | 4 | P0 | **DIFERENCIAL** - Insights que conectam conversas |
 | 6 | Conteúdos & Exportação | 3 | P1 | Sugestões de conteúdo + Export para Clone |
 
-**Total: 6 Épicos, 23 Stories, 35 FRs cobertos**
+**Total: 6 Épicos, 21 Stories, 34 FRs cobertos**
 
 ---
 
 ## Inventário de Requisitos Funcionais
 
-### FR-1: Ingestão de Transcrições (7 FRs)
+### FR-1: Ingestão de Transcrições (5 FRs)
 - FR-1.1: Upload de arquivos .txt e .json (P0)
 - FR-1.2: Validação de formato (P0)
 - FR-1.3: Extração de metadados (P0)
 - FR-1.4: Progresso de upload/processamento (P0)
 - FR-1.5: Tags/tipo de conversa (P1)
-- FR-1.6: Importar do Google Drive (P0)
-- FR-1.7: Autenticação Google OAuth (P0)
 
 ### FR-2: Processamento IA (7 FRs)
 - FR-2.1: Resumo estruturado (P0)
@@ -87,13 +85,13 @@ Este documento fornece a decomposição completa de épicos e stories para o And
 | Épico | FRs Cobertos |
 |-------|--------------|
 | Epic 1 (Foundation) | Infraestrutura para todos os FRs |
-| Epic 2 (Ingestão) | FR-1.1, FR-1.2, FR-1.3, FR-1.4, FR-1.5, FR-1.6, FR-1.7, FR-2.1, FR-2.2, FR-2.3, FR-2.4, FR-2.5 |
+| Epic 2 (Ingestão) | FR-1.1, FR-1.2, FR-1.3, FR-1.4, FR-1.5, FR-2.1, FR-2.2, FR-2.3, FR-2.4, FR-2.5 |
 | Epic 3 (Conversas) | FR-3.1, FR-3.2, FR-3.3, FR-3.4, FR-3.5 |
 | Epic 4 (Oportunidades) | FR-4.1, FR-4.2, FR-4.3, FR-4.4, FR-4.5 |
 | Epic 5 (Cross-Intelligence) | FR-2.6, FR-7.1, FR-7.2, FR-7.3, FR-7.4, FR-7.5 |
 | Epic 6 (Conteúdos & Export) | FR-2.7, FR-5.1, FR-5.2, FR-5.3, FR-5.4, FR-6.1, FR-6.2, FR-6.3 |
 
-**✅ Todos os 35 FRs cobertos!**
+**✅ Todos os 34 FRs cobertos!**
 
 ---
 
@@ -253,64 +251,6 @@ So that eu tenha resumo e insights sem esforço.
 - Toast de sucesso/erro
 
 **FRs Cobertos:** FR-2.1, FR-2.2, FR-2.3, FR-2.4, FR-2.5
-
----
-
-### Story 2.3: Autenticação Google OAuth
-
-As a Andresa,
-I want conectar minha conta Google,
-So that eu possa importar do Drive.
-
-**Acceptance Criteria:**
-
-**Given** estou no modal de upload ou página de Configurações
-**When** clico em "Conectar Google Drive"
-**Then** sou redirecionada para fluxo OAuth do Google
-**And** vejo permissões solicitadas (apenas leitura do Drive)
-**And** após autorizar, volto ao app com conexão ativa
-**And** vejo indicador "Google Drive conectado ✓"
-**And** posso desconectar a qualquer momento
-
-**Prerequisites:** Nenhum
-
-**Technical Notes:**
-- next-auth com Google provider
-- Escopos: drive.readonly, drive.file
-- Armazenar refresh token de forma segura
-- Página de callback em /api/auth/callback/google
-- Estado de conexão persistido
-
-**FRs Cobertos:** FR-1.7
-
----
-
-### Story 2.4: Importar do Google Drive
-
-As a Andresa,
-I want selecionar arquivos do meu Drive,
-So that eu não precise baixar e fazer upload manual.
-
-**Acceptance Criteria:**
-
-**Given** estou com Google conectado
-**When** clico em "Importar do Drive" no modal de upload
-**Then** vejo file picker integrado do Google Drive
-**And** posso navegar pastas
-**And** vejo apenas arquivos .txt e .json
-**And** posso selecionar múltiplos arquivos
-**And** arquivo selecionado é importado diretamente
-**And** vejo mesmo progresso de processamento do upload manual
-
-**Prerequisites:** Story 2.3, Story 2.2
-
-**Technical Notes:**
-- Google Picker API para UI nativa
-- Download do arquivo via Drive API
-- Processar igual ao upload manual
-- Batch processing se múltiplos arquivos
-
-**FRs Cobertos:** FR-1.6
 
 ---
 
@@ -847,8 +787,6 @@ So that ele aprenda com minhas conversas e insights.
 | FR-1.3 | Extração de metadados | 2 | 2.5 |
 | FR-1.4 | Progresso de upload | 2 | 2.1 |
 | FR-1.5 | Tags/tipo de conversa | 2 | 2.5 |
-| FR-1.6 | Importar do Google Drive | 2 | 2.4 |
-| FR-1.7 | Google OAuth | 2 | 2.3 |
 | FR-2.1 | Resumo estruturado | 2 | 2.2 |
 | FR-2.2 | Extração de tópicos | 2 | 2.2 |
 | FR-2.3 | Identificação de participantes | 2 | 2.2 |
@@ -879,7 +817,7 @@ So that ele aprenda com minhas conversas e insights.
 | FR-7.4 | Insight cruzado | 5 | 5.3 |
 | FR-7.5 | "Você sabia?" | 5 | 5.4 |
 
-**✅ 35/35 FRs cobertos (100%)**
+**✅ 34/34 FRs cobertos (100%)**
 
 ---
 
@@ -888,8 +826,8 @@ So that ele aprenda com minhas conversas e insights.
 Este documento define a estrutura completa de épicos e stories para o MVP do Andresa AI:
 
 - **6 Épicos** organizados por valor entregue ao usuário
-- **23 Stories** bite-sized, implementáveis em sessões focadas
-- **35 FRs** do PRD completamente cobertos
+- **21 Stories** bite-sized, implementáveis em sessões focadas
+- **34 FRs** do PRD completamente cobertos
 - **Sequenciamento lógico** sem dependências circulares
 
 ### Ordem de Implementação Sugerida
