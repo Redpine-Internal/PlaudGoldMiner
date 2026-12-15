@@ -256,12 +256,63 @@ de habilitação. Usa cursor por data e identificador, vinculado ao modo de
 consulta. Cada página reflete os vínculos existentes naquele momento.
 Reinicie a triagem após mudanças de classificação, data ou vínculo.
 
-A consulta dispensa chamadas de IA e não grava resultados. Não modifica
+A triagem local dispensa chamadas de IA e não grava resultados. Não modifica
 C2, N1, categorias, atribuição de falantes, cache ou fila de mineração.
 Um alerta histórico pode já ter sido atendido. A ausência de alerta
 também não permite descartar uma conversa. Na [avaliação cega](./revisao-humana.md),
 meça separadamente a sustentação das frases encontradas, as perdas em
 conversas sem alerta e a existência de desfechos posteriores comprovados.
+
+### Leitura contextual opcional
+
+A triagem local funciona sem a segunda etapa. Para testar **Contexto com IA**
+em ambiente isolado, o servidor precisa de `COMMERCIAL_QUALIFICATION_ENABLED=true`,
+`COMMERCIAL_CONTEXT_ENABLED=true` e `TYPESAFE_API_KEY`. A segunda variável
+fica desativada por padrão. A configuração da FR-12 também afeta a análise
+em lote descrita adiante.
+
+O seletor lista as conversas profissionais já percorridas, inclusive as sem
+indício local. Reuniões internas e conversas informais ficam fora do envio.
+A consulta da lista não envia texto ao provedor. O botão **Conferir contexto
+com IA** aciona `POST /api/opportunities/screening` para uma conversa por vez.
+O servidor aceita apenas a referência da reunião, a revisão e a opção de
+incluir vínculos. Revalida esses dados antes e depois da análise. Uma mudança
+de fonte exige reiniciar a triagem.
+
+Cada confirmação envia ao TypeSafe até duas requisições pagas. O texto pode
+incluir a conversa inteira se ela for curta. O serviço substitui padrões de
+e-mail, URL, telefone e documentos brasileiros. Nomes, empresas e outros
+dados identificáveis podem permanecer. Não há garantia de anonimização.
+
+1. A seleção usa até 64 falas ou fragmentos com até 12 mil caracteres de
+   texto no total. Em reuniões longas, reserva espaço para o começo, o fim,
+   trechos distribuídos e o entorno de possíveis sinais comerciais. O leitor
+   vê a posição original. Papéis previamente classificados só são usados com
+   versão e revisão de transcrição válidas.
+2. A primeira leitura procura uma negociação concreta e escolhe uma fala.
+   Exige pelo menos 0,70 para a negociação e 0,30 para a referência.
+   A evidência precisa ter uma posição literal única na transcrição, com até
+   600 caracteres. Desistências reconhecidas na fonte completa podem vetar a
+   leitura, inclusive quando uma reunião trata de vários assuntos.
+3. A segunda consulta recebe a referência escolhida sem as notas anteriores.
+   Exige 0,70 para evidência e vigência no fim do diálogo. Para indicar pedido,
+   exige também 0,70 para autoria do comprador e solicitação explícita. Sem
+   esses dois critérios, uma negociação sustentada continua como negociação.
+   Se a fala sustenta uma tratativa, mas seu estado final é incerto, o painel
+   mostra a citação e classifica o resultado como inconclusivo.
+
+O navegador mantém o resultado na memória da triagem por reunião e revisão.
+Reiniciar, trocar o filtro de vínculos ou recarregar a página descarta as
+leituras. Uma nova confirmação ou tentativa após erro pode gerar custo. O
+servidor compartilha consultas simultâneas da mesma revisão dentro de uma
+instância. Cancelar não desfaz chamadas já enviadas.
+
+Esta etapa não cria negócios, não grava conclusões e não substitui sinais
+locais, C2 ou N1. Vigência no diálogo é diferente da situação comercial de hoje.
+Em validações com agentes, respostas booleanas simulam decisões do provedor.
+Essa simulação não mede a calibração nem a precisão do TypeSafe. Use também
+os testes de `lib/qualification/contextual.test.ts` e
+`app/api/opportunities/screening-context-postgres.test.ts`.
 
 ### Validação e ativação
 

@@ -152,14 +152,16 @@ const WITHDRAWN = [
   /^(?:entao,? )?(?:pode cancelar|mudamos de ideia|deixa (?:isso )?para la|vamos deixar (?:isso )?para depois)[.!]*$/,
 ];
 
+export function screeningWithdrawn(text: string) {
+  const normalized = fold(text);
+  if (/\bnao (?:vamos |quero |queremos )?(?:cancel\w*|desist\w*|retir\w*|desconsider\w*)\b/.test(normalized)) return false;
+  return retractsAction(text) || WITHDRAWN.some(pattern => pattern.test(normalized));
+}
+
 export function screenTurns(transcription: string, turns: { text: string }[]) {
   let mention: [number, number] | undefined;
   const checked = new Set<string>();
-  const last = turns.findLastIndex(({ text }) => {
-    const normalized = fold(text);
-    if (/\bnao (?:vamos |quero |queremos )?(?:cancel\w*|desist\w*|retir\w*|desconsider\w*)\b/.test(normalized)) return false;
-    return retractsAction(text) || WITHDRAWN.some(pattern => pattern.test(normalized));
-  });
+  const last = turns.findLastIndex(t => screeningWithdrawn(t.text));
   for (let i = last + 1; i < turns.length; i++) {
     const { text } = turns[i];
     const whole = fold(text);

@@ -14,6 +14,17 @@ try {
     let followed = false;
     let qualificationEnabled = true;
     const scans = [];
+    const consultations = [];
+    const withoutCue = Array.from({ length: 25 }, (_, index) => ({
+      meetingId: 'sem-' + index, revision: 'v' + index, title: 'Reunião ' + index, date: null, linked: false,
+    }));
+    const linkedSource = { meetingId: 'vinculada', title: 'Conversa vinculada', date: '2026-05-01', linked: true, revision: 'v25' };
+    const quote = 'Preciso saber o valor antes da reunião de sexta.';
+    let contextEnabled = false;
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    let releaseLate;
+    const late = new Promise(resolve => { releaseLate = resolve; });
     const cue = { meetingId: 'inicial', title: 'Conversa inicial', date: '2026-05-01', cue: 'pedido',
       excerpt: 'Podem enviar o orçamento?', linked: false };
     const cursor = 'lote+/=?';
@@ -25,14 +36,37 @@ try {
       if (pathname === '/novos-negocios') return route.fulfill({ path: '.next/server/app/novos-negocios.html', contentType: 'text/html' });
       const send = (json, status = 200) => route.fulfill({ status, json });
       if (pathname === '/api/opportunities/screening') {
+        if (request.method() === 'POST') {
+          assert.equal(request.headers()['content-type'], 'application/json');
+          const body = request.postDataJSON();
+          consultations.push(body);
+          if (body.meetingId === 'vinculada') {
+            if (consultations.length === 2) return send({ error: 'Indisponível.' }, 502);
+            return send({ error: 'A conversa mudou.' }, 409);
+          }
+          if (body.meetingId === 'sem-0' || body.meetingId === 'sem-4') {
+            await (body.meetingId === 'sem-0' ? pending : late);
+            return send({ data: { verdict: 'pedido', excerpt: quote, sampled: true } });
+          }
+          if (body.meetingId === 'sem-1') return send({ data: { verdict: 'negociacao', excerpt: 'Vamos discutir o preço.', sampled: false } });
+          if (body.revision === 'v2-alterada') return send({ data: { verdict: 'inconclusivo', reason: 'vigencia',
+            excerpt: 'Recebemos a oferta na reunião.', sampled: false } });
+          if (body.meetingId === 'sem-2') return send({ data: { verdict: 'inconclusivo', sampled: false } });
+          return send({ data: { verdict: 'sem_sinal', sampled: true } });
+        }
         assert.equal(request.method(), 'GET');
         scans.push(Object.fromEntries(searchParams));
+        if (!searchParams.has('cursor')) return send({
+          data: [], scanned: 25, nextCursor: cursor, contextSources: contextEnabled ? withoutCue : undefined,
+        });
         if (searchParams.has('includeLinked')) {
-          if (!searchParams.has('cursor')) return send({ data: [], scanned: 25, nextCursor: cursor });
           return send({ data: [{ ...cue, meetingId: 'vinculada', title: 'Conversa vinculada', linked: true }],
-            scanned: 1, nextCursor: null });
+            scanned: 1, nextCursor: null, contextSources: [linkedSource] });
         }
-        if (!searchParams.has('cursor')) return send({ data: [], scanned: 25, nextCursor: cursor });
+        if (contextEnabled) return send({
+          data: [], scanned: 1, nextCursor: null,
+          contextSources: [{ ...withoutCue[2], revision: 'v2-alterada' }],
+        });
         if (scans.length === 2) return send({ error: 'Erro de leitura' }, 503);
         if (searchParams.get('cursor') === cursor) return send({ data: [cue], scanned: 25, nextCursor: 'fim' });
         return send({ data: [{ meetingId: 'outra', title: null, date: null, cue: 'mencao', linked: false,
@@ -82,12 +116,18 @@ try {
     await page.getByText(/Pedido na conversa, vínculo a confirmar · Menção sem dor/).first().waitFor();
     assert.equal(followed, true);
     const panel = page.getByRole('region', { name: 'Triagem de conversas' });
+    const context = panel.getByRole('region', { name: 'Contexto com IA' });
+    const select = context.getByRole('combobox', { name: 'Contexto com IA (opcional)' });
+    const check = context.getByRole('button', { name: 'Conferir contexto com IA' });
+    const linked = panel.getByRole('checkbox', { name: 'Incluir conversas com negócio vinculado' });
+    const restart = panel.getByRole('button', { name: 'Reiniciar triagem' });
     const toggle = panel.getByRole('button', { name: 'Triagem de conversas' });
     const advance = panel.getByRole('button', { name: 'Verificar mais conversas' });
     assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
     assert.deepEqual(scans, []);
     await toggle.press('Enter');
     await panel.getByText('25 conversas verificadas · 0 indícios').waitFor();
+    assert.equal(await context.count(), 0);
     assert.deepEqual(scans, [{}]);
     await advance.click();
     await panel.getByRole('alert').waitFor();
@@ -113,19 +153,108 @@ try {
     await toggle.click();
     await toggle.click();
     assert.deepEqual(scans, [{}, { cursor }, { cursor }, { cursor: 'fim' }]);
-    await panel.getByRole('checkbox', { name: 'Incluir conversas com negócio vinculado' }).check();
+    contextEnabled = true;
+    await linked.check();
     await panel.getByText('25 conversas verificadas · 0 indícios').waitFor();
     assert.equal(await panel.getByRole('link').count(), 0);
+    await select.waitFor();
+    assert.equal(await check.count(), 0);
+    assert.equal(await select.getByRole('option').count(), 26);
     await advance.click();
     await panel.getByText(/Com negócio vinculado/).waitFor();
-    await panel.getByRole('button', { name: 'Reiniciar triagem' }).click();
+    assert.equal(await select.getByRole('option').count(), 27);
+    assert.equal(await select.getByRole('option', { name: /Conversa vinculada.*Com indício local/ }).count(), 1);
+    assert.equal(await select.getByRole('option', { name: /Reunião 0.*Sem indício local/ }).count(), 1);
+    await select.selectOption('sem-0');
+    await context.getByText(/trechos à TypeSafe.*toda a transcrição.*Não há garantia de anonimização.*até duas chamadas pagas/).waitFor();
+    assert.equal(await context.getByRole('link').getAttribute('href'), '/conversas/sem-0');
+    assert.deepEqual(consultations, []);
+    const first = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/screening'));
+    await check.press('Enter');
+    await first;
+    assert.equal(await context.getByRole('button', { name: 'Consultando…' }).isDisabled(), true);
+    for (const control of [select, linked, restart]) assert.equal(await control.isDisabled(), true);
+    release();
+    await context.getByText(/Pedido do comprador identificado/).waitFor();
+    await context.getByText('“' + quote + '”').waitFor();
+    await context.getByText(/apenas uma amostra/).waitFor();
+    assert.deepEqual(consultations, [{ meetingId: 'sem-0', revision: 'v0', includeLinked: true }]);
+    await panel.getByText('26 conversas verificadas · 1 indício · Triagem concluída').waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+
+    await select.selectOption('vinculada');
+    assert.equal(await context.getByText(/Leitura da IA/).count(), 0);
+    await check.click();
+    await context.getByRole('alert').filter({ hasText: /Não foi possível conferir/ }).waitFor();
+    await check.click();
+    await context.getByRole('alert').filter({ hasText: /Reinicie a triagem/ }).waitFor();
+    assert.equal(await check.count(), 0);
+    await select.selectOption('sem-0');
+    await context.getByText('“' + quote + '”').waitFor();
+    assert.equal(await check.count(), 0);
+    assert.equal(await context.getByRole('alert').count(), 0);
+    await select.selectOption('vinculada');
+    await context.getByRole('alert').filter({ hasText: /Reinicie a triagem/ }).waitFor();
+    assert.equal(await context.locator('blockquote').count(), 0);
+    assert.equal(await check.count(), 0);
+    assert.deepEqual(consultations.slice(1), Array(2).fill({ meetingId: 'vinculada', revision: 'v25', includeLinked: true }));
+    await panel.getByText(cue.excerpt, { exact: true }).waitFor();
+    await restart.click();
     await panel.getByText('25 conversas verificadas · 0 indícios').waitFor();
     assert.deepEqual(scans.slice(4), [{ includeLinked: 'true' }, { includeLinked: 'true', cursor }, { includeLinked: 'true' }]);
+    assert.equal(await select.inputValue(), '');
+    assert.equal(await select.getByRole('option').count(), 26);
+    assert.equal(await context.getByRole('alert').count(), 0);
+    await select.selectOption('sem-0');
+    await check.waitFor();
+    assert.equal(await context.locator('blockquote').count(), 0);
+    for (const [id, verdict] of [
+      ['sem-1', /Negociação sem pedido confirmado/],
+      ['sem-2', /Evidência insuficiente para concluir/],
+      ['sem-3', /Nenhum sinal comercial no recorte analisado/],
+    ]) {
+      await select.selectOption(id);
+      await check.click();
+      await context.getByText(verdict).waitFor();
+    }
+    assert.equal(await context.locator('blockquote').count(), 0);
+    await linked.uncheck();
+    await panel.getByText('25 conversas verificadas · 0 indícios').waitFor();
+    assert.equal(await select.inputValue(), '');
+    assert.equal(await context.getByText(/Leitura da IA/).count(), 0);
+    await select.selectOption('sem-4');
+    const slow = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/screening'));
+    await check.click();
+    await slow;
+    for (const control of [select, linked, restart, advance]) assert.equal(await control.isDisabled(), true);
+    releaseLate();
+    await context.getByText('“' + quote + '”').waitFor();
+    await select.selectOption('sem-2');
+    assert.equal(await context.getByText(/Leitura da IA/).count(), 0);
+    await check.click();
+    await context.getByText(/Evidência insuficiente/).waitFor();
+    assert.equal(await context.locator('blockquote').count(), 0);
+    assert.deepEqual(consultations.at(-1), { meetingId: 'sem-2', revision: 'v2', includeLinked: false });
+    await select.selectOption('sem-4');
+    await context.getByText('“' + quote + '”').waitFor();
+    await advance.click();
+    await panel.getByText('26 conversas verificadas · 0 indícios · Triagem concluída').waitFor();
+    await context.getByText('“' + quote + '”').waitFor();
+    assert.equal(await select.getByRole('option').count(), 26);
+    await select.selectOption('sem-2');
+    assert.equal(await context.getByText(/Leitura da IA/).count(), 0);
+    assert.equal(consultations.length, 8);
+    await check.click();
+    await context.getByText(/Evidência insuficiente/).waitFor();
+    assert.deepEqual(consultations.at(-1), { meetingId: 'sem-2', revision: 'v2-alterada', includeLinked: false });
+    await context.getByText(/se ela continuava aberta/).waitFor();
+    await context.getByText('“Recebemos a oferta na reunião.”').waitFor();
+    assert.equal(consultations.length, 9);
     qualificationEnabled = false;
     await page.reload();
     await card.waitFor();
     assert.equal(await panel.count(), 0);
-    assert.equal(scans.length, 7);
+    assert.equal(scans.length, 9);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     assert.deepEqual(errors, []);
     assert.equal(attempts, 2);

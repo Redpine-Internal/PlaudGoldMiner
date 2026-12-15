@@ -47,6 +47,33 @@
   margin: 12px 0;
 }
 
+.context {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 8px;
+  margin-bottom: 16px;
+  padding: 16px;
+  border-radius: var(--radius-lg);
+  background: var(--app-surface-subtle);
+}
+
+.context label,
+.context strong {
+  color: var(--textPrimary);
+  font-weight: 600;
+}
+
+.context select {
+  min-width: 0;
+  max-width: 100%;
+  text-overflow: ellipsis;
+}
+
+.context [role="alert"] {
+  color: var(--alert-error-fg);
+}
+
 .results {
   margin: 0;
   padding: 0;
@@ -58,26 +85,29 @@
   padding: 16px 0;
 }
 
-.results blockquote {
+.panel blockquote {
   color: var(--textPrimary);
   margin: 6px 0;
   white-space: pre-wrap;
 }
 
-.results a {
+.panel a {
   color: var(--textPrimary);
   text-decoration: underline;
   text-underline-offset: 3px;
 }
 
 @media (max-width: 768px) {
-  .panel[hidden] {
-  display: none;
-}
-
-.toggle,
+  .toggle,
   .controls label,
-  .controls button {
+  .controls button,
+  .context select,
+  .context button {
     min-height: 44px;
+  }
+
+  .context button {
+    white-space: normal;
+    width: 100%;
   }
 }
