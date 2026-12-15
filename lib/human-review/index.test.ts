@@ -103,6 +103,57 @@ describe('análise das revisões', () => {
     expect(() => analyze(key, [r])).toThrow(/incompatível/);
   });
 
+  it('separa leituras de IA, mede a perda de diálogos e impede validação humana fictícia', () => {
+    const machine = {
+      version: 1, batch: key.batch, reviewer: 'machine', reviewKind: 'ai',
+      labels: first.labels.map(label => ({ ...label, dialogue: true })),
+    };
+    const marked = { ...key, cases: key.cases.map((row, i) => ({
+      ...row, prediction: { ...row.prediction, dialogue: [false, null, true][i] },
+    })) };
+    const result = analyze(marked, [machine, { ...machine, reviewer: 'second' }]);
+    expect(result).toMatchObject({
+      preliminary: true, reviewKind: 'ai', reviewers: 2,
+      overall: { dialogue: { tp: 1, fn: 1, positiveWithoutPrediction: ['R002'], positiveDetectionRate: 1 / 3 } },
+    });
+    expect(result.intentComparison.caution).toContain('sem validação humana');
+    expect(() => analyze(marked, [machine, first])).toThrow(/separados/);
+    expect(() => analyze(marked, [{ ...machine, humanReview: true }])).toThrow();
+    expect(analyze(key, [first]).reviewKind).toBe('human');
+  });
+
+  it('mede positivos não atendidos, mesmo com precisão perfeita nos casos avaliados', () => {
+    const { key } = prepare([true, false, null, null, null].map((intent, i) => ({
+      ...example(i), prediction: { ...example(i).prediction, intent },
+    })));
+    const r = review(key);
+    const labels = r.labels.map((v, i) => ({
+      ...v, intent: [true, true, true, false, null][Number(key.cases[i].id.slice(-1))],
+    }));
+    const result = analyze(key, [{ ...r, labels }]);
+    const missed = key.cases.find(c => c.id === example(2).id)!.token;
+    expect(result.overall.intent).toMatchObject({
+      precision: 1, tp: 1, fn: 1, evaluated: 2, unanimous: 4, abstentions: 1,
+      confirmedPositives: 3, positiveWithoutPrediction: [missed], positiveDetectionRate: 1 / 3,
+    });
+    expect(result.breakdown.find(d => d.dimension === 'month')!.groups[0].intent)
+      .toEqual(result.overall.intent);
+  });
+
+  it('distingue zero detecções de falta de consenso quando a IA não respondeu', () => {
+    const { key } = prepare([{ ...example(1), prediction: { side: 'indeterminado', pain: null, intent: null } }]);
+    const r = review(key);
+    const one = analyze(key, [r]).overall;
+    expect(one.side).toMatchObject({
+      positiveWithoutPrediction: ['R001'], positiveDetectionRate: 0, precision: null, fn: 0,
+    });
+    expect(one.intent.positiveDetectionRate).toBeNull();
+    const second = { ...review(key, 'rev2'), labels: [{ ...r.labels[0], side: 'consultora', pain: null }] };
+    const both = analyze(key, [r, second]).overall;
+    expect(both.side).toMatchObject({ disagreements: ['R001'], confirmedPositives: 0, positiveDetectionRate: null });
+    expect(both.pain).toMatchObject({ abstentions: 1, confirmedPositives: 0, positiveDetectionRate: null });
+  });
+
   it('compara os mesmos casos, conta empates pela metade e preserva a falta de dados', () => {
     const { key } = prepare([1, 2, 3].map(i => ({
       ...example(i), prediction: { ...example(i).prediction, intent: i === 1, category: i === 2 ? null : 'teste' },

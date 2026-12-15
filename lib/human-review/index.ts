@@ -11,6 +11,7 @@ const prediction = z.strictObject({
   score: z.number().nullish(),
   recurrence: z.number().int().nonnegative().nullish(),
   category: text.nullish(),
+  dialogue: z.boolean().nullish(),
 });
 const candidate = z.object({
   id: text, meetingId: text, client: text.nullable(), date: z.iso.date().nullable(),
@@ -32,10 +33,17 @@ const keySchema = z.strictObject({
 const labelSchema = z.strictObject({
   token: text, side: side.nullable(), pain: z.boolean().nullable(), intent: z.boolean().nullable(),
 });
-const reviewSchema = z.strictObject({
+const submission = z.strictObject({
   version: z.literal(1), batch: text, reviewer: z.string().regex(/^[A-Za-z0-9_-]{2,32}$/),
-  humanReview: z.literal(true), labels: z.array(labelSchema),
+  labels: z.array(labelSchema),
 });
+const reviewSchema = z.union([
+  submission.extend({ humanReview: z.literal(true) }),
+  submission.extend({
+    reviewKind: z.literal('ai'),
+    labels: z.array(labelSchema.extend({ dialogue: z.boolean().nullable() })),
+  }),
+]);
 export type BlindPacket = {
   batch: string;
   cases: Array<{ token: string; context: string; speaker: string | null; pain: string; intent: string | null }>;
@@ -117,7 +125,7 @@ export function prepare(input: unknown, size = 24, seed = 'auditoria-1', cutoff?
   return { key, blind };
 }
 
-type Task = 'side' | 'pain' | 'intent';
+type Task = 'side' | 'pain' | 'intent' | 'dialogue';
 const ratio = (n: number, d: number) => d ? n / d : null;
 
 // Fraction of positive/negative pairs ranked correctly. Ties get half credit.
@@ -143,13 +151,18 @@ export function analyze(input: unknown, submissions: unknown[]) {
   if (tokens.size !== key.cases.length) throw new Error('Identificador repetido no gabarito.');
   const reviewers = new Set<string>();
   if (!submissions.length) throw new Error('Forneça ao menos uma revisão.');
-  const reviews = submissions.map(input => {
-    const review = reviewSchema.parse(input);
+  const parsed = submissions.map(input => reviewSchema.parse(input));
+  const ai = 'reviewKind' in parsed[0];
+  if (parsed.some(review => ('reviewKind' in review) !== ai))
+    throw new Error('Analise leituras de IA e revisões humanas em relatórios separados.');
+  const reviews = parsed.map(review => {
     const reviewer = review.reviewer.toLowerCase();
     if (review.batch !== key.batch) throw new Error('Revisão de outro lote.');
     if (reviewers.has(reviewer)) throw new Error('Revisor repetido.');
     reviewers.add(reviewer);
-    const labels = new Map(review.labels.map(label => [label.token, label]));
+    const labels = new Map(review.labels.map(label => [label.token, {
+      ...label, dialogue: 'dialogue' in label ? label.dialogue : null,
+    }] as const));
     if (labels.size !== tokens.size || labels.size !== review.labels.length)
       throw new Error('Rótulos incompletos ou duplicados.');
     for (const c of key.cases) {
@@ -164,11 +177,12 @@ export function analyze(input: unknown, submissions: unknown[]) {
     let applicable = 0, predicted = 0, abstentions = 0, unanimous = 0;
     let tp = 0, tn = 0, fp = 0, fn = 0, comparablePairs = 0, agreeingPairs = 0;
     const disagreements: string[] = [];
+    const positiveWithoutPrediction: string[] = [];
     for (const row of rows) {
       if ((task === 'intent' && !row.hasIntent) || (task === 'side' && !row.hasSpeaker)) continue;
       applicable++;
       const hypothesis = row.prediction[task];
-      const available = hypothesis !== null && hypothesis !== 'indeterminado';
+      const available = hypothesis != null && hypothesis !== 'indeterminado';
       if (available) predicted++;
       const votes = reviews.map(r => r.get(row.token)![task]).filter(v => v !== null);
       abstentions += reviews.length - votes.length;
@@ -181,22 +195,30 @@ export function analyze(input: unknown, submissions: unknown[]) {
       if (new Set(votes).size > 1) disagreements.push(row.token);
       if (votes.length !== reviews.length || new Set(votes).size !== 1) continue;
       unanimous++;
-      if (!available) continue;
-      const positive = hypothesis === true || hypothesis === 'cliente';
       const actual = votes[0] === true || votes[0] === 'cliente';
+      // A falta de previsão impede a conferência do acerto, mas uma intenção
+      // confirmada pelo revisor ainda conta para medir o alcance do processo.
+      if (!available) {
+        if (actual) positiveWithoutPrediction.push(row.token);
+        continue;
+      }
+      const positive = hypothesis === true || hypothesis === 'cliente';
       if (positive) { if (actual) tp++; else fp++; }
       else { if (actual) fn++; else tn++; }
     }
     const evaluated = tp + tn + fp + fn;
+    const confirmedPositives = tp + fn + positiveWithoutPrediction.length;
     return {
       applicable, predicted, predictionCoverage: ratio(predicted, applicable),
       abstentions, unanimous, disagreements, comparablePairs, agreeingPairs,
       pairAgreement: ratio(agreeingPairs, comparablePairs),
+      confirmedPositives, positiveWithoutPrediction,
+      positiveDetectionRate: ratio(tp, confirmedPositives),
       evaluated, tp, tn, fp, fn, precision: ratio(tp, tp + fp), accuracy: ratio(tp + tn, evaluated),
     };
   }
   const metrics = (rows: KeyCase[]) => ({
-    n: rows.length, side: measure(rows, 'side'), pain: measure(rows, 'pain'), intent: measure(rows, 'intent'),
+    n: rows.length, ...(ai ? { dialogue: measure(rows, 'dialogue') } : {}), side: measure(rows, 'side'), pain: measure(rows, 'pain'), intent: measure(rows, 'intent'),
   });
   const breakdown = dimensions.map(dimension => {
     const groups = new Map<string | null, KeyCase[]>();
@@ -237,10 +259,13 @@ export function analyze(input: unknown, submissions: unknown[]) {
     categories: [...byCategory].map(([category, group]) => ({
       category, ...group, intentRate: ratio(group.positives, group.n),
     })),
-    caution: 'Análise descritiva da amostra. Não estima compra, conversão nem ganho na população.',
+    caution: ai
+      ? 'Comparação entre leituras de IA sem validação humana. Não estima compra ou conversão.'
+      : 'Análise descritiva da amostra. Não estima compra, conversão nem ganho na população.',
   };
   return {
-    sampling, intentComparison, reviewers: reviews.length, preliminary: reviews.length < 2,
+    reviewKind: ai ? 'ai' : 'human',
+    sampling, intentComparison, reviewers: reviews.length, preliminary: ai || reviews.length < 2,
     overall: metrics(cases), breakdown,
   };
 }

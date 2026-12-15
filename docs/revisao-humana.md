@@ -69,12 +69,28 @@ node --import tsx scripts/qa/human-review.mts analyze \
   > "$privado/resultado.json"
 ```
 
+## Leitura por agentes de IA
+
+Quando a avaliação for feita por agentes, cada agente lê os casos sem receber o
+gabarito. O envio usa `reviewKind: "ai"` e omite `humanReview`. Os campos
+`version`, `batch`, `reviewer` e `labels` têm o mesmo formato da exportação do
+formulário. Cada rótulo de IA inclui também `dialogue`, com valor booleano ou
+nulo, que registra participação substantiva na conversa. Para medir G2,
+preencha `prediction.dialogue` no gabarito. Execute o mesmo comando `analyze`
+com as leituras de IA em um lote separado.
+
+O programa rejeita a mistura de tipos de revisor e a dupla identificação.
+O relatório de IA sempre contém `reviewKind: "ai"` e `preliminary: true`.
+Consenso entre agentes indica concordância. Eles podem compartilhar vieses.
+O resultado não equivale a uma referência humana ou a uma venda verificada.
+
 ## Interpretar o relatório
 
 - `sampling` identifica o lote e as reuniões elegíveis. `overall` agrega resultados e `breakdown` separa cada dimensão, com cliente identificado apenas por código local ao relatório.
 - `predictionCoverage` é a proporção dos casos aplicáveis com previsão definida. `abstentions` conta votos sem decisão. `disagreements` lista casos com votos válidos divergentes. `pairAgreement` mede concordância entre pares de revisores com respostas válidas.
 - `evaluated` exige previsão definida e unanimidade de todos os revisores sem abstenções. Os positivos são cliente, dor confirmada ou intenção confirmada. `precision` é a fração dos positivos previstos que se confirma. `accuracy` conta todos os acertos entre os casos avaliados. Veja também a matriz `tp`, `tn`, `fp` e `fn`. Uma razão sem denominador aparece como `null`.
-- `intentComparison.baseline` compara nota e recorrência com intenção humana unânime. `matched` restringe os três métodos aos mesmos casos com nota, recorrência, categoria e intenção prevista. A AUC mede a fração de pares positivo/negativo ordenados corretamente, com meio ponto por empate. A qualificação usa sua decisão binária de intenção, sem inventar ordem entre categorias. `categories` traz a proporção observada de intenção humana por categoria em todos os casos julgados com categoria disponível.
+- `confirmedPositives` conta todos os positivos confirmados por unanimidade. `positiveWithoutPrediction` lista os códigos dos positivos para os quais o sistema não emitiu previsão. `positiveDetectionRate` divide os verdadeiros positivos pelo total confirmado, incluindo os casos sem previsão no denominador. Se três intenções forem confirmadas e o sistema acertar uma, negar outra e se abster na terceira, essa taxa será 1/3. A matriz registra apenas uma negativa incorreta.
+- `intentComparison.baseline` compara nota e recorrência com intenção indicada por unanimidade pelos revisores do lote. `matched` restringe os três métodos aos mesmos casos com nota, recorrência, categoria e intenção prevista. A AUC mede a fração de pares positivo/negativo ordenados corretamente, com meio ponto por empate. A qualificação usa sua decisão binária de intenção, sem inventar ordem entre categorias. `categories` traz a proporção observada de intenção unânime por categoria em todos os casos julgados com categoria disponível.
 - Compare sempre as contagens e as abstenções. Sem previsões reais ou pares com ambas as classes, a comparação correspondente fica indisponível. Resultados de poucos casos, de um único revisor ou só de hipóteses positivas servem para investigação. Não use esses números isoladamente para promover uma régua.
 
 Para executar as regressões sintéticas, use `npm test -- lib/human-review`.
