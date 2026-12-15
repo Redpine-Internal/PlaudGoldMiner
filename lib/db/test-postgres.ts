@@ -11,9 +11,16 @@ export async function createTestPostgres(options: { beforeUpgrade?: (pool: Pool)
   const env: NodeJS.ProcessEnv = { NODE_ENV: 'test', PATH: process.env.PATH, LC_ALL: 'C' };
   const dir = host + '/db';
   const pool = new Pool({ host, port: 5432, database: 'postgres', user: 'tester', ssl: false });
+  // pool.end() pode resolver antes de os clientes ociosos fecharem os sockets.
+  // Parar o servidor nesse intervalo gera erros 57P01 depois dos testes.
+  const disconnects: Promise<void>[] = [];
+  pool.on('connect', client => {
+    disconnects.push(new Promise<void>(resolve => client.once('end', resolve)));
+  });
   let started = false;
   async function close() {
     await pool.end();
+    await Promise.all(disconnects);
     if (started) execFileSync('pg_ctl', ['-D', dir, '-m', 'fast', '-w', 'stop'], { env });
     rmSync(host, { recursive: true, force: true });
   }
