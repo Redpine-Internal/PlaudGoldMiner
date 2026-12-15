@@ -77,11 +77,11 @@ export async function saveConversationAiAnalysis(
         SET metadata = COALESCE(metadata, '{}'::jsonb)
                      || jsonb_build_object('ai_analysis', $2::jsonb),
             updated_at = now()
-      WHERE id = $1`,
+      WHERE id = $1 AND metadata->'ai_analysis' IS NULL`,
     [conversationId, JSON.stringify(analysis)]
   );
 
-  if (result.rowCount === 0) {
+  if (result.rowCount === 0 && !(await pool.query('SELECT 1 FROM meetings WHERE id = $1', [conversationId])).rowCount) {
     throw new Error(`Conversation not found while saving AI analysis: ${conversationId}`);
   }
 }

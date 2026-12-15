@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { marcarProcedencia, lerProcedencia } from './excerpt-provenance';
+import {
+  marcarProcedencia, lerProcedencia, marcarTrechoVerificado, lerTrechoVerificado,
+} from '@/lib/ai/excerpt-provenance';
 
 /**
  * O marcador de procedência é gravado no banco e lido de volta. O que importa
@@ -60,5 +62,45 @@ describe('lerProcedencia', () => {
 
   it('aceita nulo sem quebrar', () => {
     expect(lerProcedencia(null)).toEqual({ texto: null, daTranscricao: false });
+  });
+});
+
+describe('verificação de trechos', () => {
+  const original = 'As entregas?\r\nNão.  Estão no prazo.';
+  const transcricao = 'Antes    da resposta.\t\t' + original + '\nContinua.';
+  const proposta = 'As entregas? Não. Estão no prazo.';
+
+  it('tolera apenas espaços e recupera o intervalo original ao gravar e ao ler', () => {
+    expect(marcarTrechoVerificado(proposta, transcricao, true)).toBe('[fala] ' + original);
+    expect(lerTrechoVerificado('[fala] ' + proposta, transcricao)).toEqual({
+      texto: original, daTranscricao: true,
+    });
+  });
+
+  it.each(['As entregas? Estão no prazo.', 'as entregas?', 'Nao.', 'Não!', '...', ''])(
+    'rebaixa trecho ausente ou alterado na gravação e na leitura de legados (%s)', (trecho) => {
+      expect(marcarTrechoVerificado(trecho, transcricao, true)).toBe(trecho || null);
+      expect(lerTrechoVerificado('[fala] ' + trecho, transcricao).daTranscricao).toBe(false);
+    }
+  );
+
+  it('não promove texto sem marca nem síntese rejeitada que coincide com a transcrição', () => {
+    expect(marcarTrechoVerificado(proposta, transcricao, false)).toBe(proposta);
+    expect(lerTrechoVerificado(proposta, transcricao).daTranscricao).toBe(false);
+    expect(lerTrechoVerificado('[fala] ' + proposta, null).daTranscricao).toBe(false);
+  });
+
+  it('rebaixa citação ambígua em dois turnos', () => {
+    const t = 'A: Temos um problema.\nB: Temos  um problema.';
+    expect(marcarTrechoVerificado('Temos um problema.', t, true)).toBe('Temos um problema.');
+    expect(lerTrechoVerificado('[fala] Temos um problema.', t).daTranscricao).toBe(false);
+  });
+
+  it.each([true, false])('impede que a IA injete marcadores, inclusive repetidos (candidato %s)', (candidato) => {
+    const injetado = ' [fala] [fala] ' + proposta;
+    expect(marcarTrechoVerificado(injetado, transcricao, candidato)).toBe(proposta);
+    expect(lerTrechoVerificado('[fala] ' + injetado, transcricao)).toEqual({
+      texto: proposta, daTranscricao: false,
+    });
   });
 });

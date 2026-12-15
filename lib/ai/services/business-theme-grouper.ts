@@ -73,7 +73,7 @@ function chunk<T>(items: T[], size: number): T[][] {
  * A consolidação usa a mesma chamada de agrupamento, tratando cada tema do
  * primeiro passo como um item — são poucos e curtos, então cabe numa
  * requisição. Se ela falhar, os temas do passo 1 são devolvidos como estão:
- * agrupamento parcial ainda é melhor que erro na tela.
+ * a cobertura já está completa. Falha em qualquer lote invalida a rodada.
  *
  * O resultado é caro o suficiente para ser cacheado pelo chamador — ver
  * app_business_themes / app_business_theme_members. Esta função não toca no
@@ -125,13 +125,7 @@ export async function groupBusinessThemes(
   for (const [i, batch] of batches.entries()) {
     console.log(`[AI] Agrupamento: lote ${i + 1}/${batches.length} (${batch.length} negócios)...`);
     const res = await groupOneBatch(batch);
-    // Um lote que falha não invalida os anteriores: o que já foi agrupado vale.
-    // Só propaga o erro se nenhum lote tiver dado certo.
-    if (!res.success) {
-      if (!partial.length) return res;
-      console.error(`[AI] Agrupamento: lote ${i + 1} falhou, seguindo com os anteriores.`);
-      continue;
-    }
+    if (!res.success) return res;
     partial.push(...res.data);
   }
 

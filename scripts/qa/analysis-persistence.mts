@@ -137,7 +137,7 @@ try {
     await pool.query('INSERT INTO summaries (id, meeting_id, summary_text) VALUES ($1, $2, $3)', [summaryId, conversationId, originalSummary]);
 
     const before = await analysisStore.getConversationAiAnalysisByPlaudFileId(fileId);
-    assert.deepEqual(before, { localConversationId: conversationId, analysis: null });
+    assert.deepEqual(before, { localConversationId: conversationId, type: 'reuniao', analysis: null });
     pass('resumo Plaud original recém-ingerido não é confundido com análise da aplicação');
 
     // Payload determinístico SIMULADO: este teste não mede geração/qualidade de IA.
@@ -156,13 +156,13 @@ try {
     const { transcriptionResultSchema } = await import('@/lib/ai/prompts/process-transcription');
     transcriptionResultSchema.parse(simulated);
     const { persistTranscriptionResult } = await import('@/lib/ai/persist-result');
-    const result = await persistTranscriptionResult(conversationId, simulated, title);
+    const result = await persistTranscriptionResult(conversationId, simulated);
     const analysis = result.aiAnalysis as ConversationAiAnalysis;
     assert.ok(analysis);
     assert.equal(result.conversation.summary, originalSummary);
     assert.equal(result.conversation.title, title);
     assert.equal(result.conversation.status, 'processado');
-    assert.equal(result.conversation.type, 'treinamento');
+    assert.equal(result.conversation.type, 'reuniao');
     assert.equal(result.conversation.transcription, transcription);
     assert.deepEqual(JSON.parse(result.conversation.topics ?? 'null'), originalTopics);
     assert.deepEqual(JSON.parse(result.conversation.participants ?? 'null'), originalParticipants);
@@ -218,7 +218,7 @@ try {
     assert.equal(reloaded.detail.summary, originalSummary);
     assert.equal(reloaded.detail.transcription, transcription);
     assert.equal(reloaded.detail.sourceFileId, fileId);
-    assert.deepEqual(reloaded.byId, { localConversationId: conversationId, analysis });
+    assert.deepEqual(reloaded.byId, { localConversationId: conversationId, type: 'reuniao', analysis });
     assert.deepEqual(reloaded.byFileId, reloaded.byId);
     assert.deepEqual(reloaded.opportunityIds.sort(), result.opportunities.map((item) => item.id).sort());
     pass('novo processo/handlers reais recuperam resumo original, análise separada e oportunidades persistidas');

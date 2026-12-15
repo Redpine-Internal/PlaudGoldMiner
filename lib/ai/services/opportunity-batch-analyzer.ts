@@ -1,3 +1,4 @@
+import { opportunityIdentity } from '@/lib/ai/opportunity-identity';
 import { generateObject } from 'ai';
 import {
   anthropic,
@@ -19,7 +20,8 @@ import {
   type OpportunityBatchResult,
   type BatchConversationInput,
 } from '../prompts/opportunity-batch';
-import { anchorEvidence } from './evidence-anchor';
+import { anchorEvidence } from '@/lib/ai/services/evidence-anchor';
+import { localizarTrechoLiteral } from '@/lib/ai/excerpt-provenance';
 
 /** Conversa como vem do banco, antes de virar entrada do prompt. */
 export interface BatchConversation {
@@ -66,12 +68,10 @@ export type BatchAnalyzeResponse =
  *
  * A cota por minuto da Azure é apertada (TOKENS_PER_MINUTE), então o conjunto é
  * quebrado em grupos que cabem numa requisição. Cada grupo é analisado
- * sequencialmente e os resultados são mesclados por título — uma dor que
+ * sequencialmente e os resultados são mesclados por título, tipo e dor — uma dor que
  * aparece em grupos diferentes vira UMA oportunidade com as fontes somadas.
  *
- * Uma conversa grande demais para caber sozinha num grupo tem a transcrição
- * truncada no primeiro chunk que cabe: é melhor analisar o começo dela junto do
- * conjunto do que descartá-la.
+ * Uma transcrição individual longa é lida em blocos do mesmo UUID.
  */
 export async function analyzeOpportunityBatch(
   items: BatchConversation[]
@@ -101,7 +101,9 @@ export async function analyzeOpportunityBatch(
 
   // Acumulador global: a mesma dor em grupos diferentes precisa virar uma
   // oportunidade só, com as fontes de todos os grupos.
-  const merged = new Map<string, BatchOpportunity>();
+  const merged = new Map<string, Omit<BatchOpportunity, 'sources'> & {
+    sources: Map<string, BatchSource>;
+  }>();
   // Para reancorar o trecho na transcrição quando a análise usou o resumo.
   const byId = new Map(items.map((i) => [i.id, i]));
 
@@ -127,56 +129,36 @@ export async function analyzeOpportunityBatch(
 
     let dropped = 0;
     for (const opp of res.data.opportunities) {
-      const key = opp.title.trim().toLowerCase();
-      // Só aceita refs que existem neste grupo — o modelo às vezes inventa.
-      const sources: BatchSource[] = [];
+      const key = opportunityIdentity(opp);
+      const existing = merged.get(key);
+      const sources = existing?.sources ?? new Map<string, BatchSource>();
+      let valid = false;
       for (const s of opp.sources) {
-        // O modelo alterna entre "C1" e "[C1]" — normaliza antes de resolver.
-        const ref = s.conversationRef.trim().toUpperCase().replace(/[[\]]/g, '');
-        const conversationId = refToId.get(ref) ?? null;
-        // Só aceita refs que existem neste grupo — o modelo às vezes inventa.
-        // Descartar antes de ancorar evita gastar julgamento numa fonte que
-        // seria filtrada logo em seguida.
+        // C1 e [c1] podem apontar para o mesmo UUID, inclusive na primeira resposta.
+        const ref = s.conversationRef.trim().toUpperCase();
+        const conversationId = refToId.get(ref.replace(/^\[(C\d+)\]$/, '$1'));
         if (!conversationId) continue;
+        valid = true;
 
-        const raw = s.excerpt?.trim() ? s.excerpt.trim() : null;
-        // No modo resumo o excerpt vem do resumo, não da fala. Tenta trocar
-        // pela passagem correspondente da transcrição, que é o que o usuário
-        // quer ver no modal.
-        const source = byId.get(conversationId);
-
-        if (form !== 'resumo') {
-          // Modo transcrição: o modelo leu a fala, então o excerpt já é fala.
-          sources.push({ conversationId, excerpt: raw, fromTranscription: !!raw });
-          continue;
-        }
-
-        if (!raw || !source) {
-          sources.push({ conversationId, excerpt: raw, fromTranscription: false });
-          continue;
-        }
-
-        const anchored = await anchorEvidence(opp.pain, raw, source.transcription, {
-          fallback: findInTranscription,
-          rank: (_t, phrase, window) => rankWindow(phrase, window),
-        });
-        if (anchored.reason && anchored.reason !== 'indisponivel') {
-          console.log(`[AI] Trecho não confirmado (${anchored.reason}): "${opp.title}"`);
-        }
-        sources.push({
+        const raw = s.excerpt?.trim() || null;
+        const original = form === 'transcricao'
+          ? localizarTrechoLiteral(raw, byId.get(conversationId)?.transcription ?? null)
+          : null;
+        const previous = sources.get(conversationId);
+        // Prefere um trecho confirmado a uma paráfrase e uma paráfrase ao vazio.
+        if (previous?.fromTranscription || (previous?.excerpt && !original)) continue;
+        sources.set(conversationId, {
           conversationId,
-          excerpt: anchored.excerpt,
-          fromTranscription: anchored.fromTranscription,
+          excerpt: original ?? raw,
+          fromTranscription: original !== null,
         });
       }
 
-      // Sem fonte válida a oportunidade não é rastreável — descarta.
-      if (!sources.length) {
+      if (!valid) {
         dropped++;
         continue;
       }
 
-      const existing = merged.get(key);
       if (!existing) {
         merged.set(key, {
           title: opp.title.trim(),
@@ -190,13 +172,6 @@ export async function analyzeOpportunityBatch(
         continue;
       }
 
-      // Mescla: mantém o score mais alto e soma as fontes sem duplicar conversa.
-      const seen = new Set(existing.sources.map((s) => s.conversationId));
-      for (const s of sources) {
-        if (seen.has(s.conversationId)) continue;
-        seen.add(s.conversationId);
-        existing.sources.push(s);
-      }
       if (opp.score > existing.score) {
         existing.score = opp.score;
         existing.pain = opp.pain;
@@ -210,21 +185,31 @@ export async function analyzeOpportunityBatch(
     );
   }
 
-  // O prompt exige recorrência, mas o modelo às vezes devolve a dor isolada mesmo
-  // assim — foi o que encheu o banco de oportunidades de fonte única. A regra vale
-  // no código, não só na instrução. Conjunto de uma conversa só é a exceção: ali
-  // não há como haver recorrência e a análise individual é o que o usuário pediu.
-  const requireRecurrence = items.length > 1;
-  const all = [...merged.values()];
-  const data = (requireRecurrence ? all.filter((o) => o.sources.length >= 2) : all).sort((a, b) => {
-    // Recorrência primeiro (é o ponto de analisar em conjunto), score como desempate.
-    if (b.sources.length !== a.sources.length) return b.sources.length - a.sources.length;
-    return b.score - a.score;
-  });
+  // A recorrência só é conhecida após a união de todos os grupos. A exceção
+  // individual vale para uma solicitação de uma conversa, nunca por bloco.
+  const data: BatchOpportunity[] = [];
+  for (const opp of merged.values()) {
+    if (items.length > 1 && opp.sources.size < 2) continue;
+    const sources = [...opp.sources.values()];
+    if (form === 'resumo') {
+      // Julga apenas os sinais que sobreviveram à consolidação global.
+      for (const source of sources) {
+        const conversation = byId.get(source.conversationId);
+        if (!source.excerpt || !conversation) continue;
+        const anchored = await anchorEvidence(opp.pain, source.excerpt, conversation.transcription, {
+          rank: (_t, phrase, window) => rankWindow(phrase, window),
+        });
+        source.excerpt = anchored.excerpt;
+        source.fromTranscription = anchored.fromTranscription;
+      }
+    }
+    data.push({ ...opp, sources });
+  }
+  data.sort((a, b) => b.sources.length - a.sources.length || b.score - a.score);
 
-  if (requireRecurrence && all.length !== data.length) {
+  if (merged.size !== data.length) {
     console.log(
-      `[AI] ${all.length - data.length} oportunidade(s) descartada(s) por terem uma única conversa de origem.`
+      `[AI] ${merged.size - data.length} oportunidade(s) descartada(s) por terem uma única conversa de origem.`
     );
   }
 
@@ -271,57 +256,6 @@ export function rankWindow(phrase: string, window: string): number {
   if (keywords.length < 2) return 0;
   const hay = normalizar(window);
   return keywords.filter((k) => hay.includes(k)).length;
-}
-
-/**
- * Acha na transcrição a passagem que corresponde a uma frase do resumo.
- *
- * Quando a análise roda sobre extratos, o excerpt devolvido é do resumo — texto
- * da IA, não fala do participante. O modal precisa mostrar de onde a coisa saiu,
- * então procura-se na transcrição a janela com mais palavras-chave em comum.
- * Sem correspondência boa devolve null, e o chamador mantém o texto do resumo.
- *
- * Continua sendo o caminho quando o julgamento de evidência não está
- * disponível; com TypeSafe configurado, ela passa a ser pré-filtro e quem
- * decide é `anchorEvidence`.
- */
-function findInTranscription(transcription: string, phrase: string): string | null {
-  const keywords = [
-    ...new Set(
-      phrase
-        .toLowerCase()
-        .normalize('NFD')
-        .replace(/[̀-ͯ]/g, '')
-        .split(/[^a-z0-9]+/)
-        .filter((w) => w.length > 3 && !STOP_WORDS.has(w))
-    ),
-  ];
-  if (keywords.length < 2) return null;
-
-  // Frases da transcrição, agrupadas de 3 em 3 para dar contexto ao trecho.
-  const sentences = transcription
-    .split(/(?<=[.!?])\s+/)
-    .map((s) => s.trim())
-    .filter((s) => s.length > 20);
-  if (!sentences.length) return null;
-
-  const WINDOW = 3;
-  let best: { text: string; hits: number } | null = null;
-
-  for (let i = 0; i <= sentences.length - 1; i++) {
-    const text = sentences.slice(i, i + WINDOW).join(' ');
-    const hay = text
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[̀-ͯ]/g, '');
-    const hits = keywords.filter((k) => hay.includes(k)).length;
-    if (!best || hits > best.hits) best = { text, hits };
-  }
-
-  // Exige metade das palavras-chave: abaixo disso é coincidência, e um trecho
-  // errado no modal é pior que o texto do resumo.
-  if (!best || best.hits < Math.max(2, Math.ceil(keywords.length / 2))) return null;
-  return best.text.length > 600 ? `${best.text.slice(0, 600)}…` : best.text;
 }
 
 /**
@@ -377,12 +311,11 @@ function planGroups(items: BatchConversation[]): {
   // Conjunto pequeno: cabe inteiro, análise na profundidade máxima.
   if (fitsWhole) return { groups: [items], form: 'transcricao' };
 
-  // Uma conversa só que não cabe: trunca, mas segue com a transcrição — não há
-  // conjunto para enxergar e o trecho literal vale mais que o extrato.
+  // Cada trecho preserva o mesmo UUID. Uma reunião longa continua valendo uma fonte.
   if (items.length === 1) {
-    const [head] = chunkTranscription(items[0].transcription);
-    console.warn(`[AI] Conversa ${items[0].id} excede o orçamento — analisando só o primeiro trecho.`);
-    return { groups: [[{ ...items[0], transcription: head }]], form: 'transcricao' };
+    const groups = chunkTranscription(items[0].transcription)
+      .map(transcription => [{ ...items[0], transcription }]);
+    return { groups, form: 'transcricao' };
   }
 
   return { groups: packByTokens(items, (c) => buildDigest(c)), form: 'resumo' };

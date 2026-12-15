@@ -1,3 +1,4 @@
+import { opportunityIdentity } from '@/lib/ai/opportunity-identity';
 import { generateObject } from 'ai';
 import {
   anthropic,
@@ -266,7 +267,7 @@ const SEVERITY_RANK: Record<'baixa' | 'media' | 'alta', number> = { baixa: 0, me
  * Merge per-chunk structured results into one. Field-by-field:
  *   summary        — concatenated with headers (one section per chunk).
  *   topics/parts   — unioned + deduped (topics capped at 10 like the schema).
- *   opportunities  — concatenated, deduped by title, kept in score order.
+ *   opportunities  — concatenated, deduped by offer, kept in score order.
  *   problems       — merged by description: mentions summed, max severity kept.
  *   suggestedTitle — from the first chunk (conversation opening sets the theme).
  *   suggestedType  — most frequent across chunks.
@@ -281,14 +282,14 @@ function mergeResults(parts: TranscriptionResult[]): TranscriptionResult {
   const topics = dedupeStrings(parts.flatMap((p) => p.topics), 10);
   const participants = dedupeStrings(parts.flatMap((p) => p.participants));
 
-  // Opportunities: dedupe by normalized title, keep the highest-scoring instance.
-  const oppByTitle = new Map<string, TranscriptionResult['opportunities'][number]>();
+  // Opportunities: dedupe by normalized title, type and pain, keep the highest-scoring instance.
+  const oppByIdentity = new Map<string, TranscriptionResult['opportunities'][number]>();
   for (const opp of parts.flatMap((p) => p.opportunities)) {
-    const key = opp.title.trim().toLowerCase();
-    const existing = oppByTitle.get(key);
-    if (!existing || opp.score > existing.score) oppByTitle.set(key, opp);
+    const key = opportunityIdentity(opp);
+    const existing = oppByIdentity.get(key);
+    if (!existing || opp.score > existing.score) oppByIdentity.set(key, opp);
   }
-  const opportunities = [...oppByTitle.values()].sort((a, b) => b.score - a.score);
+  const opportunities = [...oppByIdentity.values()].sort((a, b) => b.score - a.score);
 
   // Problems: merge by description, sum mentions, take the max severity.
   const probByDesc = new Map<string, TranscriptionResult['problems'][number]>();

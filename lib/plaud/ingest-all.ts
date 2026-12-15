@@ -4,7 +4,7 @@
 // Compartilhado por POST /api/plaud/ingest (cron, com segredo) e
 // POST /api/plaud/sync (botão da UI).
 
-import { listFiles } from '@/lib/plaud/client';
+import { listInventory } from '@/lib/plaud/inventory';
 import { PlaudAuthError } from '@/lib/plaud/tokens';
 import { pool } from '@/lib/db';
 import { ingestPlaudFile, stagePlaudFile, type PlaudFileStageResult } from '@/lib/plaud/ingest';
@@ -18,12 +18,11 @@ export interface FullIngestResult {
   sides: ClassifySidesSummary;
 }
 
-/** Erro com o resumo parcial da varredura (para a rota devolver `partial`). */
 /**
  * Limiares do guarda-corpo de criação em massa. Uma reconciliação de rotina
  * reencontra quase tudo que lista; criar a maior parte do que se listou é
  * sintoma de chave de idempotência quebrada, não de acervo novo. O piso evita
- * disparar em bases pequenas e na primeira carga.
+ * disparar em bases pequenas. Um acervo vazio também passa pela verificação.
  */
 const MASS_CREATE_FLOOR = 20;
 const MASS_CREATE_RATIO = 0.5;
@@ -69,62 +68,64 @@ export async function runFullIngest(trigger: 'manual' | 'cron', maxPages?: numbe
     awaitingTranscription: 0,
     errors: [],
   };
-  const pageSize = 50;
   let runId: string | null = null;
 
   try {
     runId = await startIngestRun(trigger);
-    const stagedFiles: PlaudFileStageResult[] = [];
-    let page = 1;
-    while (true) {
-      if (maxPages && page > maxPages) break;
-      const { data } = await listFiles(page, pageSize);
-      if (!data.length) break;
+    // Primeiro obter o universo completo. Uma página repetida ou os dois
+    // formatos do mesmo ID não podem diluir a proporção de criações.
+    const files = await listInventory(maxPages);
+    summary.total = files.size;
 
-      for (const file of data) {
-        summary.total += 1;
-        try {
-          stagedFiles.push(await stagePlaudFile(file));
-        } catch (e) {
-          summary.errors.push({ fileId: file.id, message: e instanceof Error ? e.message : String(e) });
-        }
-      }
-
-      if (data.length < pageSize) break; // última página
-      page += 1;
+    // stagePlaudFile já confirma cada placeholder. Aplicar a proteção aqui,
+    // antes de qualquer escrita no acervo, inclusive de metadados existentes.
+    const known = new Set<string>();
+    if (files.size) {
+      const { rows } = await lockClient.query<{ key: string }>(
+        `SELECT DISTINCT regexp_replace(metadata->>'plaud_file_id', '^of_', '') AS key
+           FROM meetings
+          WHERE regexp_replace(metadata->>'plaud_file_id', '^of_', '') = ANY($1::text[])`,
+        [[...files.keys()]]
+      );
+      for (const row of rows) known.add(row.key);
     }
-
-    // Guarda-corpo contra rekey da chave de idempotência. Em 16/09/2026 o Plaud
-    // passou a prefixar ids com 'of_', nenhuma gravação foi reconhecida e uma
-    // varredura recriou o acervo inteiro (314 duplicatas). Uma reconciliação de
-    // rotina cria poucas conversas; criar quase tudo que se listou significa que
-    // a chave deixou de casar — abortar antes de persistir o estrago.
-    const createdCount = stagedFiles.filter((f) => f.outcome === 'created').length;
-    if (createdCount > MASS_CREATE_FLOOR && createdCount > stagedFiles.length * MASS_CREATE_RATIO) {
+    const planned = files.size - known.size;
+    if (planned > MASS_CREATE_FLOOR && planned > files.size * MASS_CREATE_RATIO) {
       throw new IngestRunError(
-        `Ingestão abortada: ${createdCount} de ${stagedFiles.length} gravações listadas seriam ` +
-          'criadas como novas. Isso indica que a chave de idempotência parou de casar (ex.: ' +
-          'mudança no formato do id do Plaud). Nenhum conteúdo foi buscado; verifique antes de reexecutar.',
+        `Ingestão abortada: ${planned} de ${files.size} gravações listadas seriam ` +
+          'criadas como novas. Verifique a chave de idempotência ou a carga inicial. ' +
+          'Nenhuma gravação foi alterada e nenhum conteúdo foi buscado.',
         summary
       );
     }
 
+    const stagedFiles: PlaudFileStageResult[] = [];
+    for (const [key, file] of files) {
+      try {
+        const staged = await stagePlaudFile(file, { allowCreate: !known.has(key) });
+        stagedFiles.push(staged);
+        // A gravação já foi confirmada, mesmo se o primeiro detalhe falhar.
+        summary[staged.outcome] += 1;
+      } catch (e) {
+        summary.errors.push({ fileId: file.id, message: e instanceof Error ? e.message : String(e) });
+      }
+    }
+
     let lastDetailRequestAt = 0;
     for (const staged of stagedFiles) {
-      let outcome = staged.outcome;
-
       if (staged.needsContent) {
         const remainingWait = ingestIntervalMs() - (Date.now() - lastDetailRequestAt);
         if (remainingWait > 0) await wait(remainingWait);
         lastDetailRequestAt = Date.now();
 
         try {
-          const contentResult = await ingestPlaudFile(staged.fileId);
+          const contentResult = await ingestPlaudFile(staged.fileId, { allowCreate: false });
           if (contentResult.reason === 'aguardando transcrição do Plaud') {
             summary.awaitingTranscription += 1;
           }
-          if (outcome !== 'created' && contentResult.outcome === 'updated') {
-            outcome = 'updated';
+          if (staged.outcome === 'skipped' && contentResult.outcome === 'updated') {
+            summary.skipped -= 1;
+            summary.updated += 1;
           }
         } catch (error) {
           if (error instanceof PlaudAuthError) throw error;
@@ -135,10 +136,6 @@ export async function runFullIngest(trigger: 'manual' | 'cron', maxPages?: numbe
           });
         }
       }
-
-      if (outcome === 'created') summary.created += 1;
-      else if (outcome === 'updated') summary.updated += 1;
-      else summary.skipped += 1;
     }
 
     const processing = await processPendingConversations();

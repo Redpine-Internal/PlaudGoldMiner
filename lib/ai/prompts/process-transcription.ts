@@ -9,7 +9,7 @@ import { z } from 'zod';
 // Unlike `.transform`, `.catch` IS representable in JSON Schema, so
 // generateObject can still build the request.
 const opportunityType = () =>
-  z.enum(['treinamento', 'consultoria', 'sistema']).catch('consultoria');
+  z.enum(['treinamento', 'consultoria', 'sistema', 'produto']).catch('consultoria');
 const severity = () => z.enum(['baixa', 'media', 'alta']).catch('media');
 const conversationType = () =>
   z.enum(['reuniao', 'treinamento', 'informal', 'outro']).catch('outro');
@@ -22,7 +22,7 @@ export const transcriptionResultSchema = z.object({
     title: z.string().describe('Título curto da oportunidade'),
     pain: z.string().describe('Problema ou dor identificada'),
     context: z.string().describe('Contexto onde foi mencionado'),
-    type: opportunityType().describe('Tipo da oportunidade: treinamento, consultoria ou sistema'),
+    type: opportunityType().describe('Tipo da oportunidade: treinamento, consultoria, sistema ou produto'),
     subtype: z.string().describe(
       'Subtipo específico e livre, ex. "Treinamento NR-35", "Consultoria em PGR", "Sistema de gestão de EPIs". String vazia se não for possível especificar.'
     ),
@@ -51,14 +51,14 @@ Sua tarefa é extrair informações estruturadas de transcrições, identificand
 1. **Resumo**: Um resumo claro e estruturado do que foi discutido
 2. **Tópicos**: Os principais assuntos abordados
 3. **Participantes**: Quem participou da conversa
-4. **Oportunidades**: Potenciais oportunidades de negócio (treinamentos, consultorias, sistemas/produtos digitais)
+4. **Oportunidades**: Potenciais oportunidades de negócio (treinamentos, consultorias, sistemas digitais e produtos físicos)
 5. **Problemas/Dores**: Dificuldades e dores mencionadas pelos participantes
 
 Seja objetivo e extraia apenas informações que estão claramente na transcrição.
 Não invente informações - se algo não está claro, não inclua.
 
 IMPORTANTE - use SOMENTE estes valores nos campos categóricos:
-- opportunities[].type: apenas "treinamento", "consultoria" ou "sistema" (escolha o mais próximo; cursos/capacitações → treinamento; projetos/diagnósticos/assessoria → consultoria; software/ferramenta/produto digital → sistema)
+- opportunities[].type: apenas "treinamento", "consultoria", "sistema" ou "produto" (escolha o mais próximo; cursos/capacitações → treinamento; projetos/diagnósticos/assessoria → consultoria; software/ferramenta/produto digital → sistema, itens físicos → produto)
 - opportunities[].subtype: subtipo específico em texto livre (ex. "Treinamento NR-35"); string vazia se não souber
 - opportunities[].excerpt: cole LITERALMENTE o trecho da transcrição (1-3 frases) em que a oportunidade aparece. Não parafraseie, não resuma e não junte partes distantes. String vazia se não houver um trecho claro.
 - problems[].severity: apenas "baixa", "media" ou "alta"

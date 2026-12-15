@@ -40,6 +40,23 @@ describe('chave de idempotência do Plaud', () => {
     expect(normalizePlaudFileId('of_of_123')).toBe('of_123');
   });
 
+  it('não recria gravação existente na conferência e removida antes do lock', async () => {
+    const client = clientWith(async () => ({ rows: [], rowCount: 0 }));
+    connect.mockResolvedValue(client);
+    await expect(stagePlaudFile(file, { allowCreate: false })).rejects.toThrow(/conferência/);
+    expect(client.query).toHaveBeenCalledWith('ROLLBACK');
+    expect(client.query.mock.calls.some(([sql]) => sql.includes('INSERT INTO meetings'))).toBe(false);
+    expect(client.release).toHaveBeenCalledOnce();
+  });
+
+  it('rejeita um detalhe de outro ID antes de gravar', async () => {
+    await expect(ingestPlaudFile('outro', {
+      getFileContent: vi.fn().mockResolvedValue({ file, transcript: 'Teste', summary: '', topics: [] }),
+      allowCreate: false,
+    })).rejects.toThrow(/não corresponde/);
+    expect(connect).not.toHaveBeenCalled();
+  });
+
   it('reconhece a gravação já existente quando o Plaud passa a prefixar o id', async () => {
     const seen: unknown[][] = [];
     const client = clientWith(async (sql, params) => {

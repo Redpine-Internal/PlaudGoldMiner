@@ -17,9 +17,10 @@ export interface PlaudFileStageResult extends IngestResult {
 
 // Injeção de dependência para testar sem bater no Plaud real.
 export interface IngestDeps {
-  getFileContent: typeof getFileContent;
+  getFileContent?: typeof getFileContent;
+  /** Na varredura, somente o estágio inicial pode criar as chaves previstas. */
+  allowCreate?: boolean;
 }
-const defaultDeps: IngestDeps = { getFileContent };
 
 /**
  * Chave de idempotência da ingestão.
@@ -50,7 +51,10 @@ function toDateOnly(...candidates: string[]): string | null {
  * compatível com a coluna NOT NULL de meetings; a UI o traduz para
  * "Aguardando transcrição do Plaud".
  */
-export async function stagePlaudFile(file: PlaudFile): Promise<PlaudFileStageResult> {
+export async function stagePlaudFile(
+  file: PlaudFile,
+  { allowCreate = true }: { allowCreate?: boolean } = {}
+): Promise<PlaudFileStageResult> {
   const title = file.name || 'Conversa do Plaud';
   const meetingDate = toDateOnly(file.start_at || '', file.created_at || '');
   const duration = file.duration ?? null;
@@ -73,6 +77,8 @@ export async function stagePlaudFile(file: PlaudFile): Promise<PlaudFileStageRes
     );
 
     if (existing.rowCount === 0) {
+      // A gravação pode ter sido removida entre a conferência e o lock.
+      if (!allowCreate) throw new Error('Gravação não encontrada após a conferência do acervo.');
       const inserted = await client.query(
         `INSERT INTO meetings
            (title, transcription, transcription_length, meeting_date, participants,
@@ -137,10 +143,13 @@ export async function stagePlaudFile(file: PlaudFile): Promise<PlaudFileStageRes
  */
 export async function ingestPlaudFile(
   fileId: string,
-  deps: IngestDeps = defaultDeps
+  { getFileContent: fetchContent = getFileContent, allowCreate = true }: IngestDeps = {}
 ): Promise<IngestResult> {
-  const { file, transcript, summary, topics } = await deps.getFileContent(fileId);
-  const staged = await stagePlaudFile(file);
+  const { file, transcript, summary, topics } = await fetchContent(fileId);
+  if (normalizePlaudFileId(file.id) !== normalizePlaudFileId(fileId)) {
+    throw new Error('O detalhe recebido não corresponde à gravação solicitada.');
+  }
+  const staged = await stagePlaudFile(file, { allowCreate });
 
   if (!transcript || transcript.trim().length === 0) {
     return {
@@ -174,6 +183,7 @@ export async function ingestPlaudFile(
     );
 
     if (existing.rowCount === 0) {
+      if (!allowCreate) throw new Error('Gravação não encontrada ao salvar o conteúdo.');
       // CREATE
       // Palestra/treinamento/workshop da consultora entra já classificada como
       // 'treinamento' (não minerável). Minerar a própria apresentação devolve

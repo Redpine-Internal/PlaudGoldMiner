@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
-const { rows, processTranscription, persistTranscriptionResult, update } = vi.hoisted(() => ({
+const { rows, processTranscription, analyzeConversation, update } = vi.hoisted(() => ({
   rows: [] as unknown[][],
   processTranscription: vi.fn(),
-  persistTranscriptionResult: vi.fn(),
+  analyzeConversation: vi.fn(),
   update: vi.fn(() => ({ set: () => ({ where: async () => undefined }) })),
 }));
 
@@ -20,7 +20,7 @@ vi.mock('@/lib/db', () => ({
 }));
 vi.mock('@/lib/ai/services/transcription-processor', () => ({ processTranscription }));
 vi.mock('@/lib/ai/persist-result', () => ({
-  persistTranscriptionResult,
+  analyzeConversation,
   markConversationError: vi.fn(),
 }));
 
@@ -35,7 +35,7 @@ const request = () => new NextRequest('http://localhost/api/process', {
 beforeEach(() => {
   rows.length = 0;
   processTranscription.mockReset();
-  persistTranscriptionResult.mockReset();
+  analyzeConversation.mockReset();
   update.mockClear();
 });
 
@@ -45,7 +45,7 @@ describe('POST /api/process e classificação', () => {
     const response = await POST(request());
     expect(response.status).toBe(409);
     expect(processTranscription).not.toHaveBeenCalled();
-    expect(persistTranscriptionResult).not.toHaveBeenCalled();
+    expect(analyzeConversation).not.toHaveBeenCalled();
   });
 
   it('permite reunião interna', async () => {
@@ -57,11 +57,11 @@ describe('POST /api/process e classificação', () => {
     };
     rows.push([conversation]);
     processTranscription.mockResolvedValue({ success: true, data: { problems: [] } });
-    persistTranscriptionResult.mockResolvedValue({ conversation, opportunities: [] });
+    analyzeConversation.mockResolvedValue({ success: true, data: { conversation, opportunities: [] } });
 
     const response = await POST(request());
     expect(response.status).toBe(200);
-    expect(processTranscription).toHaveBeenCalledWith(conversation.transcription);
-    expect(persistTranscriptionResult).toHaveBeenCalled();
+    expect(analyzeConversation).toHaveBeenCalledWith(conversation, processTranscription, conversation.transcription, undefined);
+    expect(update).not.toHaveBeenCalled();
   });
 });

@@ -53,6 +53,7 @@ describe('conversation-analysis-store', () => {
     const [sql, params = []] = query.mock.calls[0];
     expect(sql).toContain("jsonb_build_object('ai_analysis'");
     expect(sql).not.toContain('summaries');
+    expect(sql).toContain("metadata->'ai_analysis' IS NULL");
     expect(params[0]).toBe('2ac03af3-f536-4f9e-b25e-1d750291c40c');
     expect(JSON.parse(params[1] as string).summary).toBe(aiResult.summary);
   });

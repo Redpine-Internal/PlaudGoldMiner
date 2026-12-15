@@ -25,7 +25,7 @@ export const opportunityBatchSchema = z.object({
         context: z
           .string()
           .describe('Contexto: em que situação isso apareceu, considerando TODAS as conversas'),
-        type: opportunityType().describe('Tipo: treinamento, consultoria ou sistema'),
+        type: opportunityType().describe('Tipo: treinamento, consultoria, sistema ou produto'),
         subtype: z
           .string()
           .describe(
@@ -65,33 +65,23 @@ O que a EHS Brasil vende:
 - sistema: software, plataformas, ferramentas digitais de gestão
 - produto: itens físicos — EPIs, sinalização, equipamentos, kits
 
-REGRA DE RECORRÊNCIA (a mais importante de todas):
-Uma oportunidade só existe se a MESMA dor aparecer em DUAS OU MAIS conversas do
-conjunto. Dor que aparece em uma conversa só é caso isolado, não oportunidade de
-negócio — descarte, por mais explícita e bem contextualizada que ela seja.
-Exceção única: se o conjunto tem apenas UMA conversa, aí sim uma fonte basta.
+Este bloco pode ser apenas parte de um conjunto maior. Extraia sinais de oportunidade
+mesmo quando a dor aparece em uma única conversa deste bloco. A recorrência será
+verificada pelo sistema depois de reunir todos os blocos.
 
 Como analisar:
-1. Leia todas as conversas antes de concluir qualquer coisa.
-2. Procure o que se REPETE. O valor desta análise está em enxergar o padrão que
-   nenhuma reunião isolada revela.
-3. Agrupe agressivamente: se a mesma dor aparece em três conversas com palavras
-   diferentes, é UMA oportunidade com três fontes, não três oportunidades.
-   Na dúvida entre agrupar e separar, AGRUPE.
+1. Leia todas as conversas e extraia as dores explícitas, inclusive as isoladas.
+2. Use títulos curtos e estáveis que identifiquem a dor, sem nomes, datas ou números de conversas.
+3. Agrupe apenas a mesma dor. Dores diferentes sobre um tema parecido devem ficar separadas.
 4. Para cada oportunidade, liste em sources TODAS as conversas que a sustentam,
-   com o trecho literal de cada uma.
-5. Não invente. Se a dor não está explícita no material, não crie a oportunidade.
-6. Devolva no máximo 8 oportunidades por conjunto — as mais recorrentes. É melhor
-   devolver 3 oportunidades sólidas do que 20 rasas. Lista vazia é uma resposta
-   legítima quando nada se repete.
+   uma vez por conversa, com o trecho literal de cada uma.
+5. Não invente. Se nenhuma dor estiver explícita no material, devolva uma lista vazia.
 
 Regras dos campos:
 - type: apenas "treinamento", "consultoria", "sistema" ou "produto".
 - subtype: texto livre e específico (ex.: "Treinamento NR-35"); string vazia se não souber.
 - sources[].conversationRef: copie o valor do atributo ref do bloco da conversa (C1, C2...), sem colchetes. Nunca invente um identificador que não foi apresentado.
-- sources: mínimo de DUAS conversas distintas quando o conjunto tem mais de uma
-  conversa. Nunca repita a mesma conversa duas vezes para atingir o mínimo — se
-  só há uma conversa sustentando a dor, a oportunidade não deve ser criada.
+- sources: uma ou mais conversas distintas. Uma única fonte neste bloco é suficiente.
 - sources[].excerpt: copie a passagem do material daquela conversa, sem parafrasear e sem juntar partes distantes. Quando o material for a transcrição, o trecho tem que ser literal.
 
 O material de cada conversa vem de uma destas duas formas:
@@ -103,7 +93,7 @@ Score de confiança — a recorrência é o que manda:
 - 90-100: dor explícita em 4+ conversas, com intenção declarada de resolver
 - 70-89: dor explícita em 3 conversas
 - 50-69: dor presente em 2 conversas, ao menos uma delas explícita
-- 0-49: dor em 2 conversas, mas implícita ou sugerida nas duas
+- 0-49: dor explícita em uma única conversa deste bloco
 
 Prefira poucas oportunidades bem sustentadas a muitas oportunidades rasas.`;
 

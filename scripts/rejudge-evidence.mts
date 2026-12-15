@@ -16,8 +16,7 @@
 import 'dotenv/config';
 import { pool } from '@/lib/db';
 import { lerProcedencia, marcarProcedencia } from '@/lib/ai/excerpt-provenance';
-import { anchorEvidence, isTopicList } from '@/lib/ai/services/evidence-anchor';
-import { rankWindow } from '@/lib/ai/services/opportunity-batch-analyzer';
+import { rejudgeEvidence } from '@/lib/ai/services/evidence-anchor';
 import { isTypeSafeConfigured } from '@/lib/ai/typesafe-client';
 
 const apply = process.argv.includes('--apply');
@@ -60,32 +59,7 @@ for (const r of rows) {
   const { texto } = lerProcedencia(r.excerpt);
   if (!texto || !r.transcription) continue;
 
-  // A dor é o que o julgamento compara; sem ela não há pergunta a fazer.
-  if (!r.pain?.trim()) {
-    mantidas++;
-    continue;
-  }
-
-  // Índice de assuntos não é afirmação: rebaixa sem gastar chamada.
-  if (isTopicList(texto)) {
-    rebaixadas++;
-    motivos.set('nao-e-afirmacao', (motivos.get('nao-e-afirmacao') ?? 0) + 1);
-    if (apply) {
-      await pool.query(`UPDATE app_opportunity_sources SET excerpt = $2 WHERE id = $1`, [
-        r.id,
-        marcarProcedencia(texto, false),
-      ]);
-    }
-    console.log(`REBAIXA [nao-e-afirmacao] ${r.title.slice(0, 55)}`);
-    continue;
-  }
-
-  // O trecho já confirmado É o candidato a validar: pergunta se ele sustenta a
-  // dor, em vez de procurar outro na transcrição.
-  const res = await anchorEvidence(r.pain, texto, r.transcription, {
-    fallback: () => texto,
-    rank: (_t, phrase, window) => rankWindow(phrase, window),
-  });
+  const res = await rejudgeEvidence(r.pain, texto, r.transcription);
 
   if (res.reason === 'indisponivel') {
     // Julgamento fora do ar não é veredito: mantém como está.
@@ -105,9 +79,10 @@ for (const r of rows) {
   console.log(`         "${texto.slice(0, 110)}"`);
 
   if (apply) {
-    await pool.query(`UPDATE app_opportunity_sources SET excerpt = $2 WHERE id = $1`, [
+    await pool.query(`UPDATE app_opportunity_sources SET excerpt = $2 WHERE id = $1 AND excerpt = $3`, [
       r.id,
       marcarProcedencia(texto, false),
+      r.excerpt,
     ]);
   }
 }

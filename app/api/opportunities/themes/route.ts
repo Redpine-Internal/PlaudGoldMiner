@@ -1,4 +1,6 @@
+import { isDeepStrictEqual } from 'node:util';
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import type { PoolClient } from 'pg';
 import { pool } from '@/lib/db';
 import { groupBusinessThemes, type ThemeCandidate } from '@/lib/ai/services/business-theme-grouper';
@@ -14,7 +16,7 @@ import { miningEligibleSql, opportunityHasEligibleSourceSql } from '@/lib/conver
  * GET  lê o cache (app_business_themes + app_business_theme_members) e diz se
  *      ele está desatualizado. Nunca chama a IA — abrir a página não pode
  *      gastar cota da Azure.
- * POST regera o agrupamento com uma chamada de IA e substitui o cache.
+ * POST recalcula o conjunto elegível ou encaixa só os órfãos, conforme o modo.
  */
 
 interface ThemeRow {
@@ -147,150 +149,184 @@ const COUNT_UNGROUPED = `
      SELECT 1 FROM app_business_theme_members m WHERE m.opportunity_id = o.id
    )`;
 
+async function readBoard() {
+  const [themes, ungrouped] = await Promise.all([
+    pool.query<ThemeRow>(SELECT_THEMES),
+    pool.query<{ n: number }>(COUNT_UNGROUPED),
+  ]);
+  return { data: themes.rows.map(toDTO), ungrouped: ungrouped.rows[0].n };
+}
+
 export async function GET() {
   try {
-    const [themes, ungrouped] = await Promise.all([
-      pool.query<ThemeRow>(SELECT_THEMES),
-      pool.query<{ n: number }>(COUNT_UNGROUPED),
-    ]);
-
-    return NextResponse.json({
-      data: themes.rows.map(toDTO),
-      // A tela usa isto para oferecer "reagrupar" sem que o usuário precise
-      // adivinhar que há negócios novos fora dos temas.
-      ungrouped: ungrouped.rows[0].n,
-    });
+    return NextResponse.json(await readBoard());
   } catch (error) {
     console.error('[API] GET /api/opportunities/themes error:', error);
     return NextResponse.json({ error: 'Falha ao carregar os temas' }, { status: 500 });
   }
 }
 
+class GroupingConflict extends Error {}
+
 /**
- * Encaixa só os negócios órfãos nos temas que já existem.
- *
- * O reagrupamento completo relê todos os negócios e reescreve todos os temas —
- * caro e desnecessário quando o que mudou foram cinco negócios de uma reunião
- * nova. Aqui cada órfão é roteado por julgamento semântico contra os temas
- * atuais, e o que já estava na tela não se move.
- *
- * Devolve null quando não dá para seguir por este caminho (sem tema, sem órfão
- * ou roteador indisponível) — aí quem chama cai no agrupamento completo.
+ * Só reserva a conexão depois da inferência. A trava serializa as trocas e os
+ * encaixes, permitindo leituras. A segunda leitura vê a última troca confirmada.
  */
-async function assignIncremental(client: PoolClient) {
-  const [temas, orfaos] = await Promise.all([
-    client.query<{ id: string; name: string; rationale: string | null }>(
-      `SELECT id, name, rationale FROM app_business_themes WHERE status <> 'arquivado'`
-    ),
-    client.query<{ id: string; title: string; pain: string | null; context: string | null }>(
-      `SELECT o.id, o.title, o.pain, o.context
-         FROM app_opportunities o
-        WHERE o.status IS DISTINCT FROM 'descartada'
-          AND ${opportunityHasEligibleSourceSql('o')}
-          AND NOT EXISTS (
-            SELECT 1 FROM app_business_theme_members m WHERE m.opportunity_id = o.id
-          )
-        ORDER BY o.created_at ASC
-        LIMIT ${MAX_ORPHANS_PER_RUN}`
-    ),
-  ]);
-
-  if (!temas.rowCount || !orfaos.rowCount) return null;
-
-  const res = await assignOrphansToThemes(
-    orfaos.rows.map((o) => ({
-      id: o.id,
-      title: o.title,
-      pain: o.pain ?? '',
-      context: o.context ?? '',
-    })),
-    temas.rows
-  );
-
-  // Roteador fora do ar e nada decidido: não vale gravar meia decisão.
-  if (res.unavailable && !res.assigned.length) return null;
-  if (!res.assigned.length) return res;
-
-  // Só os vínculos novos são gravados; os temas não são tocados.
-  await client.query('BEGIN');
-  try {
-    await client.query(
-      `INSERT INTO app_business_theme_members (opportunity_id, theme_id)
-       SELECT * FROM unnest($1::text[], $2::text[])
-       ON CONFLICT (opportunity_id) DO UPDATE SET theme_id = EXCLUDED.theme_id`,
-      [res.assigned.map((a) => a.opportunityId), res.assigned.map((a) => a.themeId)]
-    );
-    // A janela do tema muda: um negócio novo traz conversas novas com ele.
-    await client.query(
-      `WITH janela AS (
-         SELECT m.theme_id, min(c.date) AS primeira, max(c.date) AS ultima
-           FROM app_business_theme_members m
-           JOIN app_opportunity_sources s ON s.opportunity_id = m.opportunity_id
-           JOIN conversations c ON c.id::text = s.conversation_id::text
-          WHERE m.theme_id = ANY($1::text[])
-          GROUP BY m.theme_id
-       )
-       UPDATE app_business_themes t
-          SET first_seen_at = LEAST(COALESCE(t.first_seen_at, j.primeira), j.primeira),
-              last_seen_at  = GREATEST(COALESCE(t.last_seen_at, j.ultima), j.ultima),
-              updated_at = now()
-         FROM janela j
-        WHERE j.theme_id = t.id`,
-      [[...new Set(res.assigned.map((a) => a.themeId))]]
-    );
-    await client.query('COMMIT');
-  } catch (e) {
-    await client.query('ROLLBACK').catch(() => {});
-    throw e;
-  }
-
-  return res;
-}
-
-export async function POST(request: NextRequest) {
+async function publish(save: (client: PoolClient) => Promise<void>) {
   const client = await pool.connect();
   try {
-    // `{ mode: 'incremental' }` encaixa só os órfãos nos temas atuais. Sem body,
-    // o comportamento segue o de sempre: reagrupamento completo.
-    const body = await request.json().catch(() => null);
-    if (body?.mode === 'incremental') {
-      const inc = await assignIncremental(client);
-      if (inc) {
-        const themes = await client.query<ThemeRow>(SELECT_THEMES);
-        const ungrouped = await client.query<{ n: number }>(COUNT_UNGROUPED);
-        const partes = [
-          inc.assigned.length
-            ? `${inc.assigned.length} negócio(s) encaixado(s) em temas existentes`
-            : null,
-          inc.needsNewTheme.length ? `${inc.needsNewTheme.length} sem tema parecido` : null,
-          inc.needsOperator.length ? `${inc.needsOperator.length} em dúvida` : null,
-        ].filter(Boolean);
-        return NextResponse.json({
-          data: themes.rows.map(toDTO),
-          ungrouped: ungrouped.rows[0].n,
-          assigned: inc.assigned,
-          needsOperator: inc.needsOperator,
-          message:
-            (partes.join(', ') || 'Nada a encaixar') +
-            (inc.unavailable ? ' — roteamento interrompido, refaça o agrupamento completo.' : '.'),
-        });
-      }
-      // Sem tema, sem órfão ou roteador fora: segue para o agrupamento completo.
-    }
-
-    const candidates = await client.query<ThemeCandidate>(
-      `SELECT o.id, o.title, o.type, o.subtype
-         FROM app_opportunities o
-        WHERE o.status IS DISTINCT FROM 'descartada'
-          AND ${opportunityHasEligibleSourceSql('o')}
-        ORDER BY created_at ASC`
+    await client.query('BEGIN');
+    await client.query(
+      'LOCK TABLE app_business_theme_members, app_business_themes IN SHARE ROW EXCLUSIVE MODE'
     );
+    await save(client);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
 
-    if (!candidates.rowCount) {
+async function updateWindows(client: PoolClient, themeIds: string[]) {
+  await client.query(
+    `WITH janela AS (
+       SELECT m.theme_id, min(c.date) AS primeira, max(c.date) AS ultima
+         FROM app_business_theme_members m
+         JOIN app_opportunity_sources s ON s.opportunity_id = m.opportunity_id
+         JOIN conversations c ON c.id::text = s.conversation_id::text
+        WHERE m.theme_id = ANY($1::text[])
+        GROUP BY m.theme_id
+     )
+     UPDATE app_business_themes t
+        SET first_seen_at = LEAST(COALESCE(t.first_seen_at, j.primeira), j.primeira),
+            last_seen_at  = GREATEST(COALESCE(t.last_seen_at, j.ultima), j.ultima),
+            updated_at = now()
+       FROM janela j
+      WHERE j.theme_id = t.id`,
+    [[...new Set(themeIds)]]
+  );
+}
+
+type Reader = Pick<PoolClient, 'query'>;
+
+async function readIncremental(db: Reader) {
+  const themes = await db.query<{ id: string; name: string; rationale: string | null }>(
+    `SELECT id, name, rationale FROM app_business_themes WHERE status <> 'arquivado' ORDER BY id`
+  );
+  const orphans = await db.query<{ id: string; title: string; pain: string | null; context: string | null }>(
+    `SELECT o.id, o.title, o.pain, o.context
+       FROM app_opportunities o
+      WHERE o.status IS DISTINCT FROM 'descartada'
+        AND ${opportunityHasEligibleSourceSql('o')}
+        AND NOT EXISTS (
+          SELECT 1 FROM app_business_theme_members m WHERE m.opportunity_id = o.id
+        )
+      ORDER BY o.created_at ASC, o.id
+      LIMIT ${MAX_ORPHANS_PER_RUN}`
+  );
+  return { themes: themes.rows, orphans: orphans.rows };
+}
+
+async function assignIncremental() {
+  const input = await readIncremental(pool);
+  if (!input.orphans.length) {
+    return NextResponse.json({
+      ...await readBoard(), assigned: [], needsOperator: [], message: 'Nada a encaixar.',
+    });
+  }
+  if (!input.themes.length) {
+    return NextResponse.json(
+      { error: 'Sem temas ativos. Solicite o agrupamento completo para formar os primeiros temas.' },
+      { status: 409 }
+    );
+  }
+
+  const res = await assignOrphansToThemes(
+    input.orphans.map((o) => ({ ...o, pain: o.pain ?? '', context: o.context ?? '' })),
+    input.themes
+  );
+  if (res.unavailable) {
+    return NextResponse.json(
+      { error: 'Roteamento indisponível. Os negócios continuam pendentes de encaixe.' },
+      { status: 503 }
+    );
+  }
+
+  if (res.assigned.length) {
+    const pending = new Set(input.orphans.map((o) => o.id));
+    const active = new Set(input.themes.map((t) => t.id));
+    if (res.assigned.some((a) => !pending.delete(a.opportunityId) || !active.has(a.themeId))) {
+      return NextResponse.json({ error: 'Encaixe inválido. Nenhum vínculo alterado.' }, { status: 502 });
+    }
+    const themeIds = res.assigned.map((a) => a.themeId);
+    await publish(async (client) => {
+      if (!isDeepStrictEqual(input, await readIncremental(client))) throw new GroupingConflict();
+      const inserted = await client.query(
+        `INSERT INTO app_business_theme_members (opportunity_id, theme_id)
+         SELECT * FROM unnest($1::text[], $2::text[])
+         ON CONFLICT (opportunity_id) DO NOTHING`,
+        [res.assigned.map((a) => a.opportunityId), themeIds]
+      );
+      if (inserted.rowCount !== res.assigned.length) throw new GroupingConflict();
+      await updateWindows(client, themeIds);
+    });
+  }
+
+  const parts = [
+    res.assigned.length ? `${res.assigned.length} negócio(s) encaixado(s) em temas existentes` : null,
+    res.needsNewTheme.length ? `${res.needsNewTheme.length} sem tema parecido` : null,
+    res.needsOperator.length ? `${res.needsOperator.length} em dúvida` : null,
+  ].filter(Boolean);
+  return NextResponse.json({
+    ...await readBoard(),
+    assigned: res.assigned,
+    needsOperator: res.needsOperator,
+    message: (parts.join(', ') || 'Nada a encaixar') + '.',
+  });
+}
+
+type CandidateSnapshot = ThemeCandidate & {
+  theme_id: string | null;
+  member_version: string | null;
+  theme_version: string | null;
+};
+
+async function readCandidates(db: Reader) {
+  // xmin identifica a versão da linha durante a rodada, inclusive se um
+  // vínculo foi substituído e voltou ao mesmo tema durante a inferência.
+  const result = await db.query<CandidateSnapshot>(
+    `SELECT o.id, o.title, o.type, o.subtype, m.theme_id,
+            m.xmin::text AS member_version, t.xmin::text AS theme_version
+       FROM app_opportunities o
+       LEFT JOIN app_business_theme_members m ON m.opportunity_id = o.id
+       LEFT JOIN app_business_themes t ON t.id = m.theme_id
+      WHERE o.status IS DISTINCT FROM 'descartada'
+        AND ${opportunityHasEligibleSourceSql('o')}
+      ORDER BY o.created_at ASC, o.id`
+  );
+  return result.rows;
+}
+
+const modeSchema = z.object({ mode: z.enum(['incremental', 'full']).optional() }).strict();
+
+export async function POST(request: NextRequest) {
+  try {
+    // O painel envia POST sem corpo e a primeira formação envia {}.
+    const body = request.body === null ? {} : await request.json().catch(() => null);
+    const parsed = modeSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json({ error: 'Modo de agrupamento inválido.' }, { status: 400 });
+    }
+    if (parsed.data.mode === 'incremental') return await assignIncremental();
+
+    const candidates = await readCandidates(pool);
+    if (!candidates.length) {
       return NextResponse.json({ error: 'Nenhum negócio para agrupar.' }, { status: 400 });
     }
 
-    const result = await groupBusinessThemes(candidates.rows);
+    const result = await groupBusinessThemes(candidates);
     if (!result.success) {
       const status = result.error.code === 'RATE_LIMIT' ? 429
         : result.error.code === 'VALIDATION_ERROR' ? 400
@@ -298,100 +334,91 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: result.error.message }, { status });
     }
 
-    // O tema é PERMANENTE. Antes isto fazia `DELETE FROM app_business_themes` e
-    // recriava tudo com ids novos, o que destruía a identidade do tema a cada
-    // reagrupamento: a prioridade marcada, a nota escrita e a data em que o
-    // assunto apareceu pela primeira vez sumiam junto. UPSERT por `slug`
-    // preserva tudo isso e ainda deixa o tema acumular — uma reunião nova sobre
-    // terceiros fortalece o tema que existe em vez de criar outro.
-    await client.query('BEGIN');
-
-    // Os vínculos são recalculados (um negócio pode mudar de tema), mas os
-    // temas em si sobrevivem.
-    await client.query('DELETE FROM app_business_theme_members');
-
-    for (const theme of result.data) {
-      const slug = theme.name.trim().toLowerCase().replace(/\s+/g, ' ');
-      const upserted = await client.query<{ id: string }>(
-        `INSERT INTO app_business_themes (id, name, slug, rationale, updated_at)
-              VALUES ($1, $2, $3, $4, now())
-         ON CONFLICT (slug) DO UPDATE
-            SET name = EXCLUDED.name,
-                -- O modelo reescreve o rationale a cada rodada; o texto mais
-                -- recente é o que reflete os negócios atuais do tema.
-                rationale = COALESCE(EXCLUDED.rationale, app_business_themes.rationale),
-                updated_at = now()
-         RETURNING id`,
-        [crypto.randomUUID(), theme.name, slug, theme.rationale || null]
-      );
-      // O RETURNING de um upsert pode vir vazio (escrita concorrente na mesma
-      // slug); nesse caso o tema existe, então busca o id em vez de estourar e
-      // abortar o reagrupamento inteiro.
-      const id =
-        upserted.rows[0]?.id ??
-        (
-          await client.query<{ id: string }>(
-            `SELECT id FROM app_business_themes WHERE slug = $1`,
-            [slug]
-          )
-        ).rows[0]?.id;
-      if (!id) {
-        throw new Error(`Falha ao resolver o tema "${theme.name}" (slug: ${slug}).`);
-      }
-
-      // Um INSERT por tema com unnest: a lista de membros é pequena e assim a
-      // transação não vira dezenas de round-trips.
-      await client.query(
-        `INSERT INTO app_business_theme_members (opportunity_id, theme_id)
-         SELECT unnest($1::text[]), $2`,
-        [theme.opportunityIds, id]
+    const previous = new Map(candidates.map((o) => [o.id, o.theme_id]));
+    const remaining = new Set(previous.keys());
+    const ids = result.data.flatMap((theme) => theme.opportunityIds);
+    if (ids.some((id) => !remaining.delete(id)) || remaining.size) {
+      return NextResponse.json(
+        { error: 'Agrupamento incompleto ou inválido. Os vínculos anteriores foram preservados.' },
+        { status: 502 }
       );
     }
 
-    // Datas derivadas das conversas que sustentam cada tema — é o que responde
-    // "está crescendo ou esfriando?". Recalculado aqui porque os vínculos
-    // acabaram de mudar. `first_seen_at` nunca retrocede para depois do que já
-    // estava: a história do tema não se apaga quando um negócio sai dele.
-    await client.query(
-      `WITH janela AS (
-         SELECT m.theme_id, min(c.date) AS primeira, max(c.date) AS ultima
-           FROM app_business_theme_members m
-           JOIN app_opportunity_sources s ON s.opportunity_id = m.opportunity_id
-           JOIN conversations c ON c.id::text = s.conversation_id::text
-          GROUP BY m.theme_id
-       )
-       UPDATE app_business_themes t
-          SET first_seen_at = LEAST(COALESCE(t.first_seen_at, j.primeira), j.primeira),
-              last_seen_at  = GREATEST(COALESCE(t.last_seen_at, j.ultima), j.ultima)
-         FROM janela j
-        WHERE j.theme_id = t.id`
-    );
+    // A mesma oferta pode aparecer em vários lotes. Cada slug só pode ocorrer
+    // uma vez no UPSERT em lote, que mantém a transação curta até no teto de 400.
+    const themes = new Map<string, { name: string; rationale: string | null }>();
+    const memberSlugs: string[] = [];
+    for (const theme of result.data) {
+      const slug = theme.name.trim().toLowerCase().replace(/\s+/g, ' ');
+      themes.set(slug, {
+        name: theme.name,
+        rationale: theme.rationale || themes.get(slug)?.rationale || null,
+      });
+      memberSlugs.push(...theme.opportunityIds.map(() => slug));
+    }
+    const slugs = [...themes.keys()];
+    const values = [...themes.values()];
 
-    // Tema que ficou sem nenhum negócio: o assunto não aparece mais no acervo.
-    // Arquiva em vez de apagar — o operador pode ter anotado algo nele, e um
-    // tema que some sem rastro é pior que um tema fora da tela principal.
-    await client.query(
-      `UPDATE app_business_themes t
-          SET status = 'arquivado', updated_at = now()
-        WHERE t.status <> 'arquivado'
-          AND NOT EXISTS (
-            SELECT 1 FROM app_business_theme_members m WHERE m.theme_id = t.id
-          )`
-    );
+    await publish(async (client) => {
+      if (!isDeepStrictEqual(candidates, await readCandidates(client))) throw new GroupingConflict();
 
-    await client.query('COMMIT');
+      // A identidade por slug preserva prioridade, histórico e notas do operador.
+      const upserted = await client.query<{ id: string; slug: string }>(
+        `INSERT INTO app_business_themes (id, name, slug, rationale)
+         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[])
+         ON CONFLICT (slug) DO UPDATE
+            SET name = EXCLUDED.name,
+                rationale = COALESCE(EXCLUDED.rationale, app_business_themes.rationale),
+                updated_at = now()
+         RETURNING id, slug`,
+        [slugs.map(() => crypto.randomUUID()), values.map((t) => t.name), slugs, values.map((t) => t.rationale)]
+      );
+      const bySlug = new Map(upserted.rows.map((t) => [t.slug, t.id]));
+      const themeIds = memberSlugs.map((slug) => {
+        const id = bySlug.get(slug);
+        if (!id) throw new Error('Falha ao resolver o tema.');
+        return id;
+      });
 
-    const themes = await client.query<ThemeRow>(SELECT_THEMES);
+      // Uma troca só altera os vínculos dos candidatos que mudaram de tema.
+      const changed = ids.filter((id, i) => previous.get(id) !== themeIds[i]);
+      const saved = await client.query(
+        `INSERT INTO app_business_theme_members AS m (opportunity_id, theme_id)
+         SELECT * FROM unnest($1::text[], $2::text[])
+         ON CONFLICT (opportunity_id) DO UPDATE
+            SET theme_id = EXCLUDED.theme_id, created_at = now()
+          WHERE m.theme_id IS DISTINCT FROM EXCLUDED.theme_id`,
+        [ids, themeIds]
+      );
+      if (saved.rowCount !== changed.length) throw new GroupingConflict();
+      await updateWindows(client, themeIds);
+
+      // Apenas um tema que perdeu membros nesta rodada pode ser arquivado.
+      const lostMembers = changed.map((id) => previous.get(id)).filter(Boolean);
+      await client.query(
+        `UPDATE app_business_themes t
+            SET status = 'arquivado', updated_at = now()
+          WHERE t.id = ANY($1::text[])
+            AND t.status <> 'arquivado'
+            AND NOT EXISTS (
+              SELECT 1 FROM app_business_theme_members m WHERE m.theme_id = t.id
+            )`,
+        [[...new Set(lostMembers)]]
+      );
+    });
+
     return NextResponse.json({
-      data: themes.rows.map(toDTO),
-      ungrouped: 0,
-      message: `${result.data.length} tema(s) a partir de ${candidates.rowCount} negócio(s).`,
+      ...await readBoard(),
+      message: `${themes.size} tema(s) a partir de ${candidates.length} negócio(s).`,
     });
   } catch (error) {
-    await client.query('ROLLBACK').catch(() => {});
+    if (error instanceof GroupingConflict) {
+      return NextResponse.json(
+        { error: 'Os negócios ou temas mudaram durante o agrupamento. Tente novamente.' },
+        { status: 409 }
+      );
+    }
     console.error('[API] POST /api/opportunities/themes error:', error);
     return NextResponse.json({ error: 'Falha ao agrupar os negócios' }, { status: 500 });
-  } finally {
-    client.release();
   }
 }

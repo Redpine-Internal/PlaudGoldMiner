@@ -21,6 +21,7 @@ export type GenerateMode = "pending" | "period" | "selection" | "single";
 
 export interface GeneratePayload {
   mode: GenerateMode;
+  runId?: string;
   from?: string;
   to?: string;
   conversationIds?: string[];
@@ -68,8 +69,8 @@ export function toggleConversationSelection(picked: string[], id: string, single
 }
 
 const MODES: { value: GenerateMode; label: string; hint: string }[] = [
-  { value: "pending", label: "Pendentes", hint: "Conversas processadas que ainda não geraram negócios." },
-  { value: "period", label: "Por período", hint: "Todas as reuniões entre duas datas, analisadas em conjunto." },
+  { value: "pending", label: "Pendentes", hint: "Até 20 conversas processadas mais recentes sem vínculo com negócios." },
+  { value: "period", label: "Por período", hint: "Até 40 reuniões elegíveis, começando pelas mais antigas do período." },
   { value: "selection", label: "Seleção manual", hint: "Escolha exatamente quais reuniões entram na análise." },
   { value: "single", label: "Uma conversa", hint: "Analisa uma única reunião." },
 ];
@@ -79,6 +80,7 @@ function fmtDate(d: string | null): string {
 }
 
 export function GenerateBusinessModal({ onClose, onGenerate, busy = false }: Props) {
+  const [runId, setRunId] = useState<string>();
   const [mode, setMode] = useState<GenerateMode>("pending");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -117,10 +119,10 @@ export function GenerateBusinessModal({ onClose, onGenerate, busy = false }: Pro
 
   const submit = () => {
     if (invalid || busy) return;
-    if (mode === "period") onGenerate({ mode, from, to });
-    else if (mode === "selection") onGenerate({ mode, conversationIds: picked });
-    else if (mode === "single") onGenerate({ mode, conversationId: picked[0] });
-    else onGenerate({ mode: "pending" });
+    if (mode === "period") onGenerate({ runId, mode, from, to });
+    else if (mode === "selection") onGenerate({ runId, mode, conversationIds: picked });
+    else if (mode === "single") onGenerate({ runId, mode, conversationId: picked[0] });
+    else onGenerate({ runId, mode: "pending" });
   };
 
   const hint = MODES.find((m) => m.value === mode)?.hint ?? "";
@@ -306,6 +308,12 @@ export function GenerateBusinessModal({ onClose, onGenerate, busy = false }: Pro
             {!error ? <Pagination page={page} pageCount={pageCount} onChange={(value) => { if (!busy) setPage(value); }} style={{ marginTop: 4, flexWrap: "wrap" }} /> : null}
           </div>
         ) : null}
+
+        <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <input type="checkbox" checked={!!runId} disabled={busy}
+            onChange={event => setRunId(event.target.checked ? crypto.randomUUID() : undefined)} />
+          Gerar nova análise mesmo se já houver resultado para este conjunto
+        </label>
 
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
           <Button variant="outline" onClick={onClose} disabled={busy}>

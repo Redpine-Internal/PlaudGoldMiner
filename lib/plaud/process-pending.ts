@@ -1,15 +1,10 @@
-// Processa com IA as conversas que a ingestão deixou como 'pendente'
-// (status 'received' em meetings). Mesmo pipeline de POST /api/process:
-// 'processando' → processTranscription → persistTranscriptionResult /
-// markConversationError. Falha individual NÃO derruba o lote — a conversa
-// fica 'erro' e o loop continua (a reconciliação seguinte pode re-tentar
-// manualmente via POST /api/process).
-
+// A reserva da análise é compartilhada com as rotas manuais.
+import { MiningConflict } from '@/lib/ai/mining-run';
 import { db } from '@/lib/db';
 import { conversations } from '@/lib/db/schema';
 import { and, asc, eq, inArray, isNotNull } from 'drizzle-orm';
 import { processTranscription } from '@/lib/ai/services/transcription-processor';
-import { persistTranscriptionResult, markConversationError } from '@/lib/ai/persist-result';
+import { analyzeConversation, markConversationError } from '@/lib/ai/persist-result';
 import { MINING_ELIGIBLE_CONVERSATION_TYPES } from '@/lib/conversations/classification';
 
 export interface ProcessPendingSummary {
@@ -31,7 +26,7 @@ export async function processPendingConversations(
   if (options?.ids?.length) filters.push(inArray(conversations.id, options.ids));
 
   const pending = await db
-    .select({ id: conversations.id, title: conversations.title, transcription: conversations.transcription })
+    .select()
     .from(conversations)
     .where(and(...filters))
     .orderBy(asc(conversations.date))
@@ -44,20 +39,18 @@ export async function processPendingConversations(
     // pode gerar consumo de tokens por si só.
     if (!conv.transcription?.trim()) continue;
     try {
-      await db.update(conversations).set({ status: 'processando' }).where(eq(conversations.id, conv.id));
-      const result = await processor(conv.transcription);
+      const result = await analyzeConversation(conv, processor);
       if (!result.success) {
-        await markConversationError(conv.id);
+        await markConversationError(conv);
         summary.failed += 1;
-        console.error('[process-pending] IA falhou para', conv.id, result.error);
+        console.error('[process-pending] IA falhou', conv.id, result.error.code);
         continue;
       }
-      await persistTranscriptionResult(conv.id, result.data, conv.title);
       summary.processed += 1;
     } catch (e) {
-      await markConversationError(conv.id).catch(() => {});
+      if (e instanceof MiningConflict) continue;
       summary.failed += 1;
-      console.error('[process-pending] erro em', conv.id, e);
+      console.error('[process-pending] erro de processamento', conv.id);
     }
   }
   return summary;

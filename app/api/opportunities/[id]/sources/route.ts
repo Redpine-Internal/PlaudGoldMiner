@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { pool } from '@/lib/db';
-import { lerProcedencia } from '@/lib/ai/excerpt-provenance';
+import { lerTrechoVerificado } from '@/lib/ai/excerpt-provenance';
 import { miningEligibleSql } from '@/lib/conversations/classification';
 
 // Conversas que originaram a oportunidade, com o trecho que serve de
@@ -15,6 +15,7 @@ interface SourceRow {
   id: string;
   conversation_id: string | null;
   excerpt: string | null;
+  transcription: string | null;
   conversation_title: string | null;
   conversation_date: string | null;
 }
@@ -30,6 +31,7 @@ export async function GET(
       `SELECT s.id,
               s.conversation_id,
               s.excerpt,
+              CASE WHEN s.excerpt LIKE '[fala] %' THEN c.transcription END AS transcription,
               c.title            AS conversation_title,
               c.date::text       AS conversation_date
          FROM app_opportunity_sources s
@@ -42,7 +44,7 @@ export async function GET(
 
     return NextResponse.json({
       data: res.rows.map((r) => {
-        const { texto, daTranscricao } = lerProcedencia(r.excerpt);
+        const { texto, daTranscricao } = lerTrechoVerificado(r.excerpt, r.transcription);
         return {
           id: r.id,
           conversationId: r.conversation_id,

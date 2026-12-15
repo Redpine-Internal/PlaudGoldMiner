@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { anchorEvidence, buildCandidates, isTopicList, MAX_CANDIDATES, type AnchorDeps } from './evidence-anchor';
+import { anchorEvidence, rejudgeEvidence, buildCandidates, isTopicList, MAX_CANDIDATES, type AnchorDeps } from './evidence-anchor';
 import * as selector from './evidence-selector';
 import * as client from '../typesafe-client';
 
@@ -21,11 +21,7 @@ const rank: AnchorDeps['rank'] = (_t, phrase, window) => {
   return [...palavras].filter((p) => hay.includes(p)).length;
 };
 
-const deps = (over: Partial<AnchorDeps> = {}): AnchorDeps => ({
-  fallback: () => null,
-  rank,
-  ...over,
-});
+const deps = { rank };
 
 const comChave = () => vi.spyOn(client, 'isTypeSafeConfigured').mockReturnValue(true);
 const semChave = () => vi.spyOn(client, 'isTypeSafeConfigured').mockReturnValue(false);
@@ -38,6 +34,18 @@ describe('buildCandidates', () => {
     expect(c.length).toBeGreaterThan(0);
     expect(c[0].id).toBe('L001');
     expect(c.every((x) => x.text.length > 0)).toBe(true);
+  });
+
+  it('preserva a negação, os espaços e as quebras de linha entre falas', () => {
+    const t = 'Os fornecedores têm atrasado as entregas?\r\nNão.  Entregam sempre no prazo acertado.';
+    const c = buildCandidates(t, () => 1);
+    expect(c[0].text).toBe(t);
+    expect(c.every(({ text }) => t.includes(text))).toBe(true);
+  });
+
+  it('ranqueia apenas o texto que será apresentado ao seletor', () => {
+    const t = 'a'.repeat(650) + ' fora do intervalo';
+    expect(buildCandidates(t, (w) => Number(w.includes('fora')))).toEqual([]);
   });
 
   it('respeita o teto de candidatos', () => {
@@ -88,7 +96,7 @@ describe('anchorEvidence', () => {
     const spy = vi.spyOn(selector, 'selectEvidence');
     const lista = 'Controles diretos; Barreiras rígidas; Treinamento prático; Obras';
 
-    const r = await anchorEvidence(DOR, lista, TRANSCRICAO, deps({ fallback: () => 'qualquer coisa' }));
+    const r = await anchorEvidence(DOR, lista, TRANSCRICAO, deps);
 
     expect(spy).not.toHaveBeenCalled();
     expect(r.fromTranscription).toBe(false);
@@ -98,17 +106,17 @@ describe('anchorEvidence', () => {
 
   it('confirma a passagem que o julgamento escolheu', async () => {
     comChave();
-    vi.spyOn(selector, 'selectEvidence').mockResolvedValue({
+    vi.spyOn(selector, 'selectEvidence').mockImplementation(async (_, candidates) => ({
       kind: 'found',
-      candidateId: 'L001',
-      text: 'a gente sofre com isso todo mês',
+      candidateId: candidates[0].id,
+      text: candidates[0].text,
       confidence: 0.8,
-    });
+    }));
 
-    const r = await anchorEvidence(DOR, PARAFRASE, TRANSCRICAO, deps());
+    const r = await anchorEvidence(DOR, PARAFRASE, TRANSCRICAO, deps);
 
     expect(r.fromTranscription).toBe(true);
-    expect(r.excerpt).toBe('a gente sofre com isso todo mês');
+    expect(TRANSCRICAO).toContain(r.excerpt);
     expect(r.reason).toBeUndefined();
   });
 
@@ -116,10 +124,9 @@ describe('anchorEvidence', () => {
     comChave();
     // Este é o erro que motivou o serviço: a heurística devolve a pergunta,
     // porque ela contém as mesmas palavras-chave da dor.
-    const fallback = () => 'E existe algum sistema que registre isso hoje?';
     vi.spyOn(selector, 'selectEvidence').mockResolvedValue({ kind: 'none', reason: 'e-pergunta' });
 
-    const r = await anchorEvidence(DOR, PARAFRASE, TRANSCRICAO, deps({ fallback }));
+    const r = await anchorEvidence(DOR, PARAFRASE, TRANSCRICAO, deps);
 
     expect(r.fromTranscription).toBe(false);
     expect(r.excerpt).toBe(PARAFRASE);
@@ -130,7 +137,7 @@ describe('anchorEvidence', () => {
     comChave();
     vi.spyOn(selector, 'selectEvidence').mockResolvedValue({ kind: 'none', reason: 'nao-existe' });
 
-    const r = await anchorEvidence(DOR, PARAFRASE, TRANSCRICAO, deps());
+    const r = await anchorEvidence(DOR, PARAFRASE, TRANSCRICAO, deps);
 
     expect(r.fromTranscription).toBe(false);
     expect(r.excerpt).toBe(PARAFRASE);
@@ -140,35 +147,34 @@ describe('anchorEvidence', () => {
     comChave();
     vi.spyOn(selector, 'selectEvidence').mockResolvedValue({ kind: 'none', reason: 'baixa-confianca' });
 
-    const r = await anchorEvidence(DOR, PARAFRASE, TRANSCRICAO, deps());
+    const r = await anchorEvidence(DOR, PARAFRASE, TRANSCRICAO, deps);
 
     expect(r.fromTranscription).toBe(false);
     expect(r.reason).toBe('baixa-confianca');
   });
 
-  it('sem TypeSafe configurado, mantém o comportamento anterior', async () => {
+  it('sem TypeSafe configurado, mantém a síntese sem aspas', async () => {
     semChave();
     const spy = vi.spyOn(selector, 'selectEvidence');
-    const fallback = () => 'a gente sofre com isso todo mês';
 
-    const r = await anchorEvidence(DOR, PARAFRASE, TRANSCRICAO, deps({ fallback }));
+    const r = await anchorEvidence(DOR, PARAFRASE, TRANSCRICAO, deps);
 
     expect(spy).not.toHaveBeenCalled();
-    expect(r.fromTranscription).toBe(true);
-    expect(r.excerpt).toBe('a gente sofre com isso todo mês');
+    expect(r.fromTranscription).toBe(false);
+    expect(r.excerpt).toBe(PARAFRASE);
   });
 
-  it('julgamento indisponível preserva o acerto da heurística', async () => {
+  it('julgamento indisponível nunca autoriza a heurística a confirmar uma síntese', async () => {
     comChave();
     vi.spyOn(selector, 'selectEvidence').mockResolvedValue({
       kind: 'unavailable',
       reason: 'timeout',
     });
-    const fallback = () => 'a gente sofre com isso todo mês';
 
-    const r = await anchorEvidence(DOR, PARAFRASE, TRANSCRICAO, deps({ fallback }));
+    const r = await anchorEvidence(DOR, PARAFRASE, TRANSCRICAO, deps);
 
-    expect(r.fromTranscription).toBe(true);
+    expect(r.fromTranscription).toBe(false);
+    expect(r.excerpt).toBe(PARAFRASE);
     expect(r.reason).toBe('indisponivel');
   });
 
@@ -176,7 +182,7 @@ describe('anchorEvidence', () => {
     comChave();
     vi.spyOn(selector, 'selectEvidence').mockRejectedValue(new Error('rede caiu'));
 
-    const r = await anchorEvidence(DOR, PARAFRASE, TRANSCRICAO, deps());
+    const r = await anchorEvidence(DOR, PARAFRASE, TRANSCRICAO, deps);
 
     expect(r.fromTranscription).toBe(false);
     expect(r.excerpt).toBe(PARAFRASE);
@@ -187,10 +193,35 @@ describe('anchorEvidence', () => {
     comChave();
     const spy = vi.spyOn(selector, 'selectEvidence');
 
-    const r = await anchorEvidence(DOR, PARAFRASE, '', deps());
+    const r = await anchorEvidence(DOR, PARAFRASE, '', deps);
 
     expect(spy).not.toHaveBeenCalled();
     expect(r.fromTranscription).toBe(false);
     expect(r.reason).toBe('sem-candidatos');
+  });
+});
+
+describe('rejudgeEvidence', () => {
+  it('oferece só a citação salva e rejeita outra passagem mesmo quando ela consta na conversa', async () => {
+    const original = 'E existe algum sistema que registre isso hoje?';
+    const spy = vi.spyOn(selector, 'selectEvidence').mockResolvedValue({
+      kind: 'found', candidateId: 'L001', text: 'Cada área tem a sua e ninguém cruza nada.', confidence: 1,
+    });
+    const result = await rejudgeEvidence(DOR, original, TRANSCRICAO);
+    expect(spy.mock.calls[0][1]).toEqual([{ id: 'L001', text: original }]);
+    expect(result).toEqual({ excerpt: original, fromTranscription: false, reason: 'nao-existe' });
+  });
+
+  it('descarta trecho inexistente sem chamar o seletor', async () => {
+    const spy = vi.spyOn(selector, 'selectEvidence');
+    const result = await rejudgeEvidence(DOR, PARAFRASE, TRANSCRICAO);
+    expect(result.reason).toBe('nao-existe');
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('distingue indisponibilidade de rejeição para não regravar dados sem veredito', async () => {
+    vi.spyOn(selector, 'selectEvidence').mockRejectedValue(new Error('rede'));
+    const result = await rejudgeEvidence(DOR, 'a gente sofre com isso todo mês', TRANSCRICAO);
+    expect(result.reason).toBe('indisponivel');
   });
 });

@@ -1,4 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import * as client from '@/lib/ai/typesafe-client';
+import * as selector from '@/lib/ai/services/evidence-selector';
 
 /**
  * Testes do analisador em lote — a regra de negócio que impede a repetição do
@@ -16,10 +18,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // número exato de grupos que o empacotamento produziu.
 const responses: unknown[] = [];
 vi.mock('ai', () => ({
-  generateObject: vi.fn(async () => {
+  generateObject: vi.fn(async (input: { prompt: string; system: string }) => {
     if (!responses.length) throw new Error('resposta de modelo não configurada para este grupo');
     const object = responses.length > 1 ? responses.shift() : responses[0];
-    return { object, finishReason: 'stop' };
+    return { object: typeof object === 'function' ? object(input) : object, finishReason: 'stop' };
   }),
 }));
 
@@ -36,7 +38,7 @@ vi.mock('@/lib/ai/client', () => ({
   isAiConfigured: () => true,
   estimateTokens: (t: string) => Math.ceil(t.length / 4),
   MAX_CHUNK_TOKENS: 500,
-  chunkTranscription: (t: string) => [t.slice(0, 2000)],
+  chunkTranscription: (t: string) => [t.slice(0, 2000), t.slice(2000)].filter(Boolean),
 }));
 
 const { analyzeOpportunityBatch } = await import('./opportunity-batch-analyzer');
@@ -64,9 +66,26 @@ const opp = (title: string, refs: string[], over: Partial<{ score: number; pain:
 
 beforeEach(() => {
   responses.length = 0;
+  vi.spyOn(client, 'isTypeSafeConfigured').mockReturnValue(false);
 });
+afterEach(() => vi.restoreAllMocks());
 
 describe('regra de recorrência', () => {
+  it('não soma negócios homônimos com dores ou tipos distintos', async () => {
+    responses.push({ opportunities: [
+      opp('Gestão de EPIs', ['C1'], { pain: 'Falta treinamento' }),
+      opp('Gestão de EPIs', ['C2'], { pain: 'Faltam luvas' }),
+      { ...opp('Gestão de EPIs', ['C1'], { pain: 'Faltam luvas' }), type: 'produto' },
+    ] });
+    expect(await analyzeOpportunityBatch([conv('a'), conv('b')])).toMatchObject({ success: true, data: [] });
+  });
+
+  it('lê a última parte da conversa longa sem contar duas vezes o mesmo UUID', async () => {
+    responses.push({ opportunities: [] }, { opportunities: [opp('Final', ['C1'])] });
+    const result = await analyzeOpportunityBatch([{ ...conv('a'), transcription: 'x'.repeat(23000) }]);
+    expect(result).toMatchObject({ success: true, groups: 2, data: [{ title: 'Final', sources: [{ conversationId: 'a' }] }] });
+  });
+
   it('descarta oportunidade sustentada por uma única conversa quando o conjunto tem várias', async () => {
     responses.push({
       opportunities: [opp('Recorrente', ['C1', 'C2']), opp('Isolada', ['C1'])],
@@ -90,6 +109,22 @@ describe('regra de recorrência', () => {
     if (!res.success) return;
     expect(res.data).toHaveLength(1);
     expect(res.data[0].sources).toHaveLength(1);
+  });
+
+  it('conta IDs distintos desde a primeira inclusão e prefere um trecho confirmado', async () => {
+    const signal = opp('Com duas fontes', ['C1', '[c1]', 'C2', 'C2']);
+    signal.sources[1].excerpt = 'Fala curta da conversa a.';
+    responses.push({ opportunities: [
+      opp('Uma só', ['C1', '[c1]']),
+      opp('UUID repetido', ['C1', 'C3']),
+      signal,
+    ] });
+    const res = await analyzeOpportunityBatch([conv('a'), conv('b'), conv('a')]);
+    expect(res.success).toBe(true);
+    if (!res.success) return;
+    expect(res.data.map((o) => o.title)).toEqual(['Com duas fontes']);
+    expect(res.data[0].sources.map((x) => x.conversationId)).toEqual(['a', 'b']);
+    expect(res.data[0].sources[0].fromTranscription).toBe(true);
   });
 
   it('ordena por número de fontes antes do score', async () => {
@@ -149,6 +184,35 @@ describe('mesclagem entre grupos', () => {
   // mais de um grupo, que é o cenário deste bloco.
   const grande = (id: string, resumo: string) =>
     conv(id, { transcription: 'palavra '.repeat(400), summary: resumo.repeat(20) });
+
+  it.each([36, 40, 41])('mantém os mesmos IDs em dois recortes de %i conversas', async (size) => {
+    // Com o orçamento reduzido, cabem 18 extratos de 108 caracteres por bloco.
+    const corpus = Array.from({ length: size }, (_, i) => conv(String(i), {
+      transcription: 'x'.repeat(2500), summary: (i < 2 ? 'CASO' : 'OUTRO').padEnd(108, 'x'),
+    }));
+    responses.push(({ prompt, system }: { prompt: string; system: string }) => {
+      const refs = Array.from(prompt.matchAll(/<conversa ref="(C\d+)"[^>]*>\s*CASO/g), (m) => m[1]);
+      const aceitaIsoladas = system.includes('Uma única fonte neste bloco é suficiente');
+      return {
+        opportunities: refs.length >= (aceitaIsoladas ? 1 : 2) ? [opp('Dor comum', refs)] : [],
+      };
+    });
+    for (const items of [corpus, [...corpus.slice(1), corpus[0]]]) {
+      const result = await analyzeOpportunityBatch(items);
+      expect(result.success).toBe(true);
+      if (!result.success) return;
+      expect(result.groups).toBe(Math.ceil(size / 18));
+      expect(result.data).toHaveLength(1);
+      expect(result.data[0].sources.map((s) => s.conversationId).sort()).toEqual(['0', '1']);
+    }
+  });
+
+  it('não trata o mesmo ID em blocos diferentes como recorrência', async () => {
+    responses.push({ opportunities: [opp('Mesmo ID', ['C1'])] });
+    const item = grande('a', 'resumo'.repeat(60));
+    const result = await analyzeOpportunityBatch([item, item]);
+    expect(result).toEqual({ success: true, groups: 2, data: [] });
+  });
 
   it('soma as fontes da mesma dor vista em grupos diferentes', async () => {
     responses.push({ opportunities: [opp('Dor comum', ['C1', 'C2'], { score: 60 })] });
@@ -219,6 +283,10 @@ describe('reancoragem do trecho na transcrição', () => {
   it('troca a frase do resumo pela passagem correspondente da transcrição', async () => {
     // No modo resumo o excerpt vem do texto da IA, não da fala. O modal precisa
     // mostrar a fala, então o analisador procura a passagem equivalente.
+    vi.mocked(client.isTypeSafeConfigured).mockReturnValue(true);
+    vi.spyOn(selector, 'selectEvidence').mockImplementation(async (_, candidates) => ({
+      kind: 'found', candidateId: candidates[0].id, text: candidates[0].text, confidence: 1,
+    }));
     const fala =
       'O supervisor relatou que os operadores ignoram bloqueio energia durante manutenção preventiva. ' +
       'Isso aconteceu tres vezes no ultimo trimestre. ' +
@@ -283,16 +351,41 @@ describe('reancoragem do trecho na transcrição', () => {
     expect(res.data[0].sources[0].fromTranscription).toBe(false);
   });
 
-  it('marca como fala o trecho vindo da análise sobre a transcrição', async () => {
-    // Conjunto pequeno: o analisador lê a transcrição direto, sem passar por
-    // resumo, então o que o modelo cita já é fala e não precisa de reancoragem.
-    responses.push({ opportunities: [opp('Direto da fala', ['C1', 'C2'])] });
+  it('mantém a síntese sem aspas quando o seletor está indisponível, mesmo com palavras em comum', async () => {
+    const signal = opp('Prazo', ['C1', 'C2']);
+    signal.sources[0].excerpt = 'fornecedores têm atrasado as entregas';
+    responses.push({ opportunities: [signal] });
+    const result = await analyzeOpportunityBatch([
+      conv('a', {
+        transcription: 'Os fornecedores têm atrasado as entregas? Não. Entregam sempre no prazo acertado.',
+        summary: 'resumo a',
+      }),
+      conv('b', { transcription: 'palavra '.repeat(400), summary: 'resumo b' }),
+    ]);
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data[0].sources[0]).toMatchObject({
+      excerpt: signal.sources[0].excerpt, fromTranscription: false,
+    });
+  });
 
-    const res = await analyzeOpportunityBatch([conv('a'), conv('b')]);
+  it('só confirma o trecho literal da conversa referenciada na análise direta', async () => {
+    const signal = opp('Direto da fala', ['C1', 'C2', 'C3']);
+    signal.sources[0].excerpt = 'Fala curta da conversa a.';
+    signal.sources[1].excerpt = 'Fala curta da conversa a.';
+    signal.sources[2].excerpt = 'Texto ausente.';
+    responses.push({ opportunities: [signal] });
+    const res = await analyzeOpportunityBatch([
+      conv('a', { transcription: 'Fala curta\nda conversa a.' }), conv('b'), conv('c'),
+    ]);
 
     expect(res.success).toBe(true);
     if (!res.success) return;
-    expect(res.data[0].sources.every((s) => s.fromTranscription)).toBe(true);
+    expect(res.data[0].sources).toEqual([
+      { conversationId: 'a', excerpt: 'Fala curta\nda conversa a.', fromTranscription: true },
+      { conversationId: 'b', excerpt: 'Fala curta da conversa a.', fromTranscription: false },
+      { conversationId: 'c', excerpt: 'Texto ausente.', fromTranscription: false },
+    ]);
   });
 
   it('não marca como fala a fonte que veio sem trecho nenhum', async () => {

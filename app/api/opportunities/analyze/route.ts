@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { db, pool } from '@/lib/db';
-import { opportunities, opportunitySources } from '@/lib/db/schema';
-import { marcarProcedencia } from '@/lib/ai/excerpt-provenance';
+import { pool } from '@/lib/db';
+import { lockConversations, MiningConflict, revision, runMining } from '@/lib/ai/mining-run';
+import { publishOpportunities } from '@/lib/ai/publish-opportunities';
+import { z } from 'zod';
 import {
   analyzeOpportunityBatch,
   type BatchConversation,
@@ -12,7 +13,7 @@ import { miningEligibleSql } from '@/lib/conversations/classification';
  * Gera Novos Negócios a partir de um RANGE de reuniões.
  *
  * Três modos de seleção (body JSON):
- *   { mode: 'period', from: 'YYYY-MM-DD', to: 'YYYY-MM-DD' }  — tudo no período
+ *   { mode: 'period', from: 'YYYY-MM-DD', to: 'YYYY-MM-DD' }  — primeiras 40 elegíveis
  *   { mode: 'selection', conversationIds: [...] }             — seleção manual
  *   { mode: 'single', conversationId: '...' }                 — uma conversa só
  *
@@ -24,9 +25,12 @@ import { miningEligibleSql } from '@/lib/conversations/classification';
  */
 
 const MAX_CONVERSATIONS = 40;
+const conversationId = z.string().regex(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i);
 
 interface ConversationRow {
   id: string;
+  type: string;
+  eligible: number;
   title: string | null;
   date: string | null;
   transcription: string;
@@ -43,7 +47,7 @@ export async function POST(request: NextRequest) {
     let label: string;
 
     // Base comum: só conversa processada e com transcrição real.
-    const BASE = `SELECT c.id::text AS id, c.title, c.date::text AS date, c.transcription,
+    const BASE = `SELECT count(*) OVER ()::int AS eligible, c.id::text AS id, c.type, c.title, c.date::text AS date, c.transcription,
                          c.summary, c.topics
                     FROM conversations c
                    WHERE c.status = 'processado'
@@ -62,7 +66,7 @@ export async function POST(request: NextRequest) {
       }
       const res = await pool.query<ConversationRow>(
         `${BASE} AND c.date >= $1::date AND c.date <= $2::date
-          ORDER BY c.date ASC LIMIT ${MAX_CONVERSATIONS}`,
+          ORDER BY c.date ASC, c.id LIMIT ${MAX_CONVERSATIONS}`,
         [from, to]
       );
       rows = res.rows;
@@ -75,16 +79,22 @@ export async function POST(request: NextRequest) {
           { status: 400 }
         );
       }
-      const clean = ids.filter((x): x is string => typeof x === 'string').slice(0, MAX_CONVERSATIONS);
+      const clean = [...new Set(ids.filter((x): x is string => typeof x === 'string'))];
+      if (clean.length > MAX_CONVERSATIONS || !ids.every(id => conversationId.safeParse(id).success)) {
+        return NextResponse.json({ error: 'Selecione até 40 IDs de conversa válidos.' }, { status: 400 });
+      }
       const res = await pool.query<ConversationRow>(
-        `${BASE} AND c.id = ANY($1::uuid[]) ORDER BY c.date ASC`,
+        `${BASE} AND c.id = ANY($1::uuid[]) ORDER BY c.date ASC, c.id`,
         [clean]
       );
       rows = res.rows;
+      if (rows.length !== clean.length) {
+        return NextResponse.json({ error: 'Confira as conversas selecionadas. Há itens indisponíveis ou inelegíveis.' }, { status: 409 });
+      }
       label = `${rows.length} conversa(s) selecionada(s)`;
     } else if (mode === 'single') {
       const id = typeof body?.conversationId === 'string' ? body.conversationId : null;
-      if (!id) {
+      if (!conversationId.safeParse(id).success) {
         return NextResponse.json(
           { error: 'Modo conversa única exige "conversationId".' },
           { status: 400 }
@@ -97,9 +107,10 @@ export async function POST(request: NextRequest) {
       // Compat: conversas processadas que ainda não geraram oportunidade.
       const res = await pool.query<ConversationRow>(
         `${BASE} AND NOT EXISTS (
-             SELECT 1 FROM app_opportunities o WHERE o.conversation_id = c.id
+             SELECT 1 FROM app_opportunity_sources s JOIN app_opportunities o ON o.id = s.opportunity_id
+              WHERE s.conversation_id = c.id::text
            )
-          ORDER BY c.date DESC LIMIT 20`
+          ORDER BY c.date DESC, c.id LIMIT 20`
       );
       rows = res.rows;
       label = 'conversas pendentes';
@@ -122,80 +133,53 @@ export async function POST(request: NextRequest) {
       topics: r.topics,
     }));
 
-    const result = await analyzeOpportunityBatch(items);
+    const runId = z.string().uuid().optional().safeParse(body?.runId);
+    if (!runId.success) return NextResponse.json({ error: 'Identificador de rodada inválido.' }, { status: 400 });
+    const ids = rows.map(r => r.id);
+    const eligible = rows[0].eligible;
+    const result = await runMining({
+      key: revision(['batch', mode, runId.data, items, rows.map(r => r.type)]),
+      generate: async () => {
+        const generated = await analyzeOpportunityBatch(items);
+        return generated.success ? { success: true, data: generated } : generated;
+      },
+      validate: async tx => {
+        const current = await lockConversations(tx, ids);
+        for (const row of current) {
+          const input = rows.find(r => r.id === row.id);
+          if (!input || row.status !== 'processado' || input.type !== row.type || input.date !== row.dateText ||
+              input.transcription !== row.transcription || input.summary !== row.summary ||
+              input.topics !== row.topics || input.title !== row.title) {
+            throw new MiningConflict('As conversas mudaram. Atualize a seleção e tente de novo.');
+          }
+        }
+        return current;
+      },
+      publish: async (tx, current, generated) => {
+        const { created, expanded, skipped, receipt } = await publishOpportunities(tx, current, generated.data);
+        const groups = generated.groups;
+        return { value: { created, expanded, skipped, groups, cached: false }, receipt: { ...receipt, groups } };
+      },
+      replay: async (_tx, _rows, receipt) => ({
+        created: [], expanded: 0, skipped: Object.keys(receipt.sources).length, groups: receipt.groups ?? 0, cached: true,
+      }),
+    });
     if (!result.success) {
       const status = result.error.code === 'RATE_LIMIT' ? 429 : 500;
       return NextResponse.json({ error: result.error.message }, { status });
     }
-
-    // Reanalisar o mesmo range é comum (ajustar datas, incluir mais uma reunião).
-    // Sem isso, cada rodada recriaria as mesmas oportunidades. Compara por título
-    // normalizado entre as que já saíram das conversas deste conjunto.
-    const convIds = rows.map((r) => r.id);
-    const existingRes = await pool.query<{ title: string }>(
-      // As duas colunas guardam o mesmo id com tipos diferentes: uuid na
-      // oportunidade, text na fonte. O cast tem que ser feito por coluna.
-      `SELECT DISTINCT o.title
-         FROM app_opportunities o
-    LEFT JOIN app_opportunity_sources s ON s.opportunity_id = o.id
-        WHERE o.conversation_id = ANY($1::uuid[])
-           OR s.conversation_id = ANY($1::text[])`,
-      [convIds]
-    );
-    const known = new Set(existingRes.rows.map((r) => r.title.trim().toLowerCase()));
-
-    // Persiste: 1 linha em app_opportunities + N linhas em app_opportunity_sources.
-    // conversation_id da oportunidade guarda a 1ª fonte (compat com a UI atual);
-    // o conjunto completo vive na tabela de fontes.
-    const created = [];
-    let skipped = 0;
-    for (const opp of result.data) {
-      if (known.has(opp.title.trim().toLowerCase())) {
-        skipped++;
-        continue;
-      }
-      known.add(opp.title.trim().toLowerCase());
-      const id = crypto.randomUUID();
-      const [row] = await db
-        .insert(opportunities)
-        .values({
-          id,
-          conversationId: opp.sources[0].conversationId,
-          title: opp.title,
-          pain: opp.pain,
-          context: opp.context,
-          type: opp.type,
-          subtype: opp.subtype,
-          score: opp.score,
-          status: 'nova',
-        })
-        .returning();
-
-      for (const src of opp.sources) {
-        await db
-          .insert(opportunitySources)
-          .values({
-            id: crypto.randomUUID(),
-            opportunityId: id,
-            conversationId: src.conversationId,
-            excerpt: marcarProcedencia(src.excerpt, src.fromTranscription),
-          })
-          .onConflictDoNothing();
-      }
-      created.push(row);
-    }
-
+    const { created, expanded, groups, skipped, cached } = result.data;
     return NextResponse.json({
-      data: created,
-      processed: rows.length,
-      groups: result.groups,
-      skipped,
+      data: created, processed: rows.length, eligible, groups, expanded, skipped, cached,
       message:
-        `${created.length} oportunidade(s) a partir de ${rows.length} conversa(s) — ${label}.` +
-        (skipped ? ` ${skipped} já existia(m) e foi(ram) ignorada(s).` : ''),
+        `${created.length} oportunidade(s) nova(s) em ${rows.length} de ${eligible} conversa(s) elegíveis — ${label}.` +
+        (expanded ? ` ${expanded} oportunidade(s) receberam novas fontes.` : '') +
+        (cached ? ' Análise anterior reutilizada.' : '') +
+        (eligible > rows.length ? ' Há conversas fora deste recorte.' : ''),
     });
   } catch (error) {
-    console.error('[API] POST /api/opportunities/analyze error:', error);
+    if (error instanceof MiningConflict) return NextResponse.json({ error: error.message }, { status: 409 });
+    console.error('[API] Falha ao analisar o conjunto de conversas');
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }

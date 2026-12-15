@@ -16,7 +16,8 @@ const responses: unknown[] = [];
 vi.mock('ai', () => ({
   generateObject: vi.fn(async () => {
     if (!responses.length) throw new Error('resposta de modelo não configurada');
-    return { object: responses.shift(), finishReason: 'stop' };
+    const object = responses.shift();
+    return { object, finishReason: object === null ? 'length' : 'stop' };
   }),
 }));
 
@@ -229,7 +230,7 @@ describe('conjunto maior que um lote', () => {
 
     responses.push({ themes: [tema('Tema A', refs(1, 80))] });
     responses.push({ themes: [tema('Tema B', refs(1, 20))] });
-    // Sem 3ª resposta: a consolidação falha. Agrupamento parcial > erro na tela.
+    // Sem 3ª resposta: a consolidação falha. Todos os itens já têm tema.
 
     const res = await groupBusinessThemes(muitos);
 
@@ -240,15 +241,28 @@ describe('conjunto maior que um lote', () => {
     expect(res.data.flatMap((t) => t.opportunityIds)).toHaveLength(100);
   });
 
-  it('segue com os lotes que deram certo quando um lote falha', async () => {
-    const muitos = Array.from({ length: 100 }, (_, i) => neg(`id${i}`));
+  it.each([80, 81, 400])('cobre cada um dos %i negócios uma única vez', async (total) => {
+    const items = Array.from({ length: total }, (_, i) => neg(`id${i}`));
+    for (let i = 0; i < total; i += 80) {
+      responses.push({ themes: [tema('Cultura', refs(1, Math.min(80, total - i)))] });
+    }
+    if (total > 80) responses.push({ themes: [tema('Cultura', refs(1, responses.length))] });
 
-    responses.push({ themes: [tema('Tema A', refs(1, 80))] });
-    // Lote 2 falha (sem resposta) e a consolidação também: sobra o lote 1.
-    const res = await groupBusinessThemes(muitos);
-
+    const res = await groupBusinessThemes(items);
     expect(res.success).toBe(true);
     if (!res.success) return;
-    expect(res.data.flatMap((t) => t.opportunityIds)).toHaveLength(80);
+    expect(res.data.flatMap((t) => t.opportunityIds)).toEqual(items.map((o) => o.id));
+    expect(responses).toHaveLength(0);
+  });
+
+  it.each([81, 400])('recusa %i negócios se o último lote vier truncado', async (total) => {
+    const items = Array.from({ length: total }, (_, i) => neg(`id${i}`));
+    for (let i = 0; i < total - 80; i += 80) {
+      responses.push({ themes: [tema('Cultura', refs(1, 80))] });
+    }
+    responses.push(null);
+
+    const res = await groupBusinessThemes(items);
+    expect(res).toMatchObject({ success: false, error: { message: expect.stringContaining('truncada') } });
   });
 });

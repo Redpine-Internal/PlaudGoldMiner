@@ -1,5 +1,6 @@
 import { pool } from '@/lib/db';
-import { listFiles } from '@/lib/plaud/client';
+import { normalizePlaudFileId } from '@/lib/plaud/ingest';
+import { listInventory } from '@/lib/plaud/inventory';
 import { PlaudAuthError, PLAUD_AUTH_CLIENT_MESSAGE } from '@/lib/plaud/tokens';
 
 /**
@@ -10,15 +11,7 @@ import { PlaudAuthError, PLAUD_AUTH_CLIENT_MESSAGE } from '@/lib/plaud/tokens';
 export async function GET() {
   try {
     // IDs no Plaud (paginado).
-    const plaudIds = new Set<string>();
-    let page = 1;
-    const pageSize = 50;
-    while (true) {
-      const { data } = await listFiles(page, pageSize);
-      for (const f of data) plaudIds.add(f.id);
-      if (data.length < pageSize) break;
-      page += 1;
-    }
+    const plaudIds = await listInventory();
 
     // IDs já no banco.
     const dbRes = await pool.query<{ pf: string; has_transcription: boolean }>(
@@ -27,10 +20,12 @@ export async function GET() {
          FROM meetings
         WHERE metadata->>'plaud_file_id' IS NOT NULL`
     );
-    const dbIds = new Set(dbRes.rows.map((r) => r.pf));
-    const missing = [...plaudIds].filter((id) => !dbIds.has(id));
-    const awaitingTranscription = dbRes.rows.filter((row) => !row.has_transcription).length;
-    const withTranscription = dbRes.rows.length - awaitingTranscription;
+    const dbIds = new Set(dbRes.rows.map((r) => normalizePlaudFileId(r.pf)));
+    const missing = [...plaudIds].filter(([id]) => !dbIds.has(id)).map(([, file]) => file.id);
+    const withTranscription = new Set(
+      dbRes.rows.filter((r) => r.has_transcription).map((r) => normalizePlaudFileId(r.pf))
+    ).size;
+    const awaitingTranscription = dbIds.size - withTranscription;
 
     const runs = await pool.query(
       `SELECT id, trigger, started_at, finished_at, ok, total, created, updated, skipped,
