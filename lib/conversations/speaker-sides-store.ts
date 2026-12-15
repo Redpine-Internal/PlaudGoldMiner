@@ -37,6 +37,7 @@ export interface StoredSpeakerSides {
 
 /** Régua atual. Incrementar ao mexer em SIDE_LEVELS de `speaker-side.ts`. */
 export const SPEAKER_SIDES_VERSION = 1;
+export const MIN_SIDE_CONFIDENCE = 0.4;
 
 /**
  * Acima disto a conversa não sustenta julgamento de intenção: não se sabe de
@@ -93,6 +94,21 @@ export function readSpeakerSides(metadata: unknown): StoredSpeakerSides | null {
 export function needsClassification(metadata: unknown): boolean {
   const stored = readSpeakerSides(metadata);
   return !stored || stored.v < SPEAKER_SIDES_VERSION;
+}
+
+/** A consulta deve entregar somente o bloco da revisão exata do texto. */
+export function screeningSides(raw: unknown) {
+  const stored = readSpeakerSides({ speaker_sides: raw });
+  const sides: Record<string, StoredSpeakerSide['side']> = {};
+  if (stored?.v !== SPEAKER_SIDES_VERSION) return sides;
+  for (const item of stored.sides) {
+    const label = speakerLabel(item.label);
+    if (!/^(Speaker|Locutor) \d+$/.test(label)) continue;
+    const valid = Number.isFinite(item.confidence) && item.confidence >= MIN_SIDE_CONFIDENCE && item.confidence <= 1;
+    const side = valid ? item.side : 'indeterminado';
+    sides[label] = sides[label] && sides[label] !== side ? 'indeterminado' : side;
+  }
+  return sides;
 }
 
 /** Lado de um falante específico, pelo rótulo que aparece na transcrição. */

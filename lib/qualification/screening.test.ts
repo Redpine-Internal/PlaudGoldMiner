@@ -96,6 +96,134 @@ describe('FR-12 · triagem anterior ao cadastro', () => {
   });
 });
 
+describe('prazo de envio e consulta de procedimento', () => {
+  it.each([
+    'Quando vocês conseguiriam nos encaminhar a cotação do treinamento?',
+    'Até que dia você conseguiria me passar o orçamento do piloto?',
+    'Em quanto tempo vocês enviam a proposta para nossa equipe?',
+    'Qual o prazo para vocês nos enviarem uma proposta técnica?',
+    'Para quando vocês conseguem preparar a proposta?',
+    'Quando nos enviam uma proposta?',
+    'Quando eu posso esperar que vocês me enviem uma proposta?',
+    'Dá para vocês encaminharem a cotação ainda esta semana?',
+    'Seria possível nos remeter o orçamento até segunda?',
+    'Perguntaram quando sai o resultado, podem me enviar a proposta?',
+  ])('reconhece pedido de entrega com prazo · %s', question => {
+    const source = 'Speaker 1: Fazemos a consultoria.\nSpeaker 2: ' + question;
+    const alert = screenConversation(source);
+    expect(alert?.cue).toBe('pedido');
+    expect(source.slice(...alert!.span)).toBe(question);
+  });
+
+  it('não deixa o prazo de execução ou de aceite tomar o lugar do pedido', () => {
+    const question = 'Podem me enviar a proposta atualizada?';
+    const source = 'Speaker 1: Quando vocês enviam o aceite da proposta?\nSpeaker 2: ' + question;
+    const alert = screenConversation(source);
+    expect(alert?.cue).toBe('pedido');
+    expect(source.slice(...alert!.span)).toBe(question);
+  });
+
+  it('retoma a triagem só para uma nova solicitação após a desistência', () => {
+    const line = 'Até quando vocês me enviam a proposta da segunda unidade?';
+    const source = 'Quando vocês enviam a proposta?\nFechamos com outro fornecedor.\n' + line;
+    const alert = screenConversation(source);
+    expect(alert?.cue).toBe('pedido');
+    expect(source.slice(...alert!.span)).toBe(line);
+  });
+
+  it.each([
+    'Não fechamos com outro fornecedor.',
+    'Sabe se já assinamos com outra empresa?',
+    'Vamos fazer uma reunião com a equipe interna.',
+    'Não vamos manter o trabalho com a equipe interna.',
+    'Não temos interesse em fechar com o concorrente.',
+    'Não há interesse em incluir mais uma turma?',
+    'Já contratamos outro curso com vocês.',
+    'Já assinamos com outra unidade do grupo.',
+  ])(
+    'preserva o pedido sem fechamento afirmativo · %s', text => {
+      expect(screenConversation(request + '\n' + text)?.cue).toBe('pedido');
+    });
+
+  it('prioriza o pedido explícito de preço sobre a pergunta de procedimento', () => {
+    const source = 'Estou avaliando o treinamento. Quanto custa o curso e como posso obter uma proposta?';
+    expect(screenConversation(source)?.cue).toBe('pedido');
+  });
+
+  it.each([
+    'Vocês me enviariam por e-mail o orçamento do curso?',
+    'Até amanhã, você conseguiria nos entregar a proposta?',
+    'Gostaríamos que vocês apresentassem à diretoria a cotação do piloto.',
+    'Preciso que vocês nos entreguem o orçamento da auditoria.',
+    'Manda para a gente a proposta do curso até amanhã.',
+  ])('conserva o objeto da entrega nas flexões de tratamento · %s', question => {
+    expect(screenConversation(question)?.cue).toBe('pedido');
+  });
+
+  it.each([
+    'Que documentos vocês exigem para receber a cotação?',
+    'É necessário um cadastro para obter um orçamento?',
+    'Por qual canal é feito o pedido de proposta comercial?',
+  ])('exige contexto de compra para orientar o processo · %s', question => {
+    const source = 'Estamos comparando consultorias para o projeto.\n' + question;
+    expect(screenConversation(source)?.cue).toBe('mencao');
+  });
+
+  it('distingue uma contratação de treinamento de uma encenação comercial', () => {
+    const line = 'Mandem a proposta do treinamento de vendas.';
+    expect(screenConversation('Vamos contratar um curso presencial.\n' + line)?.cue).toBe('pedido');
+    expect(screenConversation('No treinamento de vendas, vamos simular a negociação.\n' + line)).toBeUndefined();
+    expect(screenConversation('Vamos contratar um curso presencial.\nExercício de simulação.\n' + line)).toBeUndefined();
+  });
+
+  it('reconhece uma consulta de processo com intenção de contratar, sem promover a pedido', () => {
+    const question = 'Quais informações devo enviar para obter uma cotação?';
+    expect(screenConversation(question)).toBeUndefined();
+    const source = 'Queremos contratar o levantamento.\n' + question;
+    expect(screenConversation(source)?.cue).toBe('mencao');
+  });
+
+  it('mantém a pergunta de procedimento como menção, com citação de uma fala só', () => {
+    const question = 'Vocês elaboram alguma cotação?';
+    const source = 'Como funciona a contratação?\n' + question + '\nE depois?\nNós enviamos a cotação para análise.';
+    const alert = screenConversation(source);
+    expect(alert?.cue).toBe('mencao');
+    expect(source.slice(...alert!.span)).toBe(question);
+    expect(screenConversation(question)).toBeUndefined();
+    expect(screenConversation(source + '\nDesistimos da compra.')).toBeUndefined();
+  });
+
+  it.each([
+    'O cliente perguntou quando vocês conseguiriam enviar a proposta?',
+    'Quando vocês entregam o serviço descrito na proposta?',
+    'Quando vocês enviam o aceite da proposta?',
+    'Quando vocês podem nos enviar a aprovação da proposta?',
+    'Vocês me mandariam a ata da reunião sobre a proposta?',
+    'Até amanhã, o fornecedor conseguiria nos entregar a proposta?',
+    'Me manda a proposta de tema para a votação na assembleia.',
+    'Querem uma proposta?\nNão, obrigado, faremos tudo internamente.',
+    'Posso enviar uma cotação?\nDecidimos manter o trabalho com a equipe interna.',
+    'Posso enviar uma proposta?\nNão, obrigada, decidimos manter o trabalho com a equipe interna.',
+    'É possível os concorrentes enviarem a proposta?',
+    'Eu poderia remeter a proposta para vocês?',
+    'Quando vocês enviam a proposta?\nJá fechamos com outro fornecedor.',
+    'Quando vocês enviam a proposta?\nNão há mais interesse.',
+    'Quando vocês enviam a proposta?\nNão precisamos mais dessa proposta.',
+    'Os parceiros perguntam até quando podem enviar a proposta.',
+    'O assunto era “Quando vocês podem mandar a proposta?” e isso foi no ano passado.',
+    'Até quando nossa equipe pode enviar uma proposta para vocês?',
+    'Quando eu conseguiria mandar a proposta para vocês?',
+    'Quando vocês conseguiriam enviar a proposta de emprego?',
+    'Quando vocês conseguiriam me passar o orçamento anual da área?',
+    'Quando vocês conseguiriam enviar a proposta?\nNão temos mais interesse.',
+    'Como funciona?\nVocê faz alguma proposta?\nÉ uma aula de vendas.',
+    'Como funciona?\nVocê faz alguma proposta?\nA reunião termina agora.',
+    'Quando vocês conseguiriam me encaminhar uma cotação?\nIsso já está incluso no contrato vigente.',
+  ])('não transforma contexto incompatível em alerta · %s', source => {
+    expect(screenConversation(source)).toBeUndefined();
+  });
+});
+
 describe('contexto de negociação entre turnos', () => {
   it.each([
     'Speaker 1: Nesta dinâmica eu sou o cliente e você é a consultora.\nSpeaker 2: Vamos lá.\nSpeaker 1: ' + request,

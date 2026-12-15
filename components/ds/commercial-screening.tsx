@@ -7,6 +7,8 @@ import styles from "@/components/ds/commercial-screening.module.css";
 import { ApiError, fetchJson } from "@/lib/http";
 import { formatCalendarDate } from "@/lib/presentation/calendar-date";
 import type { ContextResult } from "@/lib/qualification/contextual";
+import type { CommercialRole } from "@/lib/qualification/commercial-role";
+import type { RoleReview } from "@/lib/qualification/role-review";
 
 interface Conversation {
   meetingId: string;
@@ -18,7 +20,7 @@ interface Conversation {
 type ContextSource = Conversation & { revision: string };
 
 interface ScreeningPage {
-  data: Array<Conversation & { cue: "pedido" | "mencao"; excerpt: string }>;
+  data: Array<Conversation & { cue: "pedido" | "mencao"; excerpt: string; role?: CommercialRole }>;
   contextSources?: ContextSource[];
   scanned: number;
   nextCursor: string | null;
@@ -31,43 +33,122 @@ const verdicts = {
   sem_sinal: "Nenhum sinal comercial no recorte analisado",
 } satisfies Record<ContextResult["verdict"], string>;
 
-type ReviewState = "idle" | "loading" | "error" | "stale" | ContextResult;
+const authors = {
+  cliente: "Fala atribuída ao cliente",
+  consultoria: "Fala atribuída à consultoria",
+  indeterminado: "Autoria incerta",
+};
+const basis = {
+  rotulo: "identificação explícita",
+  registro: "classificação desta transcrição",
+  falas: "indícios em outras falas",
+  classificador: "análise da IA por participante",
+  conflito: "indícios contraditórios",
+  ausente: "evidência insuficiente",
+};
+const warnings = {
+  relato: "Pode ser um relato de outra pessoa.",
+  compra: "A consultoria pode estar comprando ou solicitando informações.",
+  insumo: "O pedido pode ser de informações para preparar uma oferta.",
+  execucao: "A frase pode tratar de um serviço em execução.",
+  encerrada: "Há sinal de fechamento depois da frase.",
+  oferta: "A fala parece uma oferta do prestador.",
+} satisfies Record<NonNullable<CommercialRole["warning"]>, string>;
 
-function ContextCheck({ source, includeLinked, scanning, state, setState }: {
+function Attribution({ role }: { role?: CommercialRole }) {
+  return (
+    <div className={styles.attribution}>
+      {role ? <>{authors[role.author]} · {basis[role.basis]}</> : authors.indeterminado}
+      {role?.warning && <div>{warnings[role.warning]}</div>}
+    </div>
+  );
+}
+
+function AuthorResult({ review }: { review: RoleReview }) {
+  if (review.partialAuthor) {
+    return (
+      <div className={styles.partial}>
+        <strong>Autoria parcial · {review.partialAuthor === "cliente" ? "provável cliente" : "provável consultoria"}</strong>
+        <div>Há indícios sobre quem falou. O papel da outra parte segue incerto.</div>
+        {review.role.warning && <div>{warnings[review.role.warning]}</div>}
+        <div>Essa leitura sozinha não confirma um pedido de compra.</div>
+      </div>
+    );
+  }
+  return (
+    <>
+      <Attribution role={review.role} />
+      <div>
+        {review.missing === "autor" ? "A IA não conseguiu determinar o papel de quem disse essa frase."
+          : review.missing === "outro_lado" ? "Faltou confirmar quem representa o outro lado da negociação."
+          : review.role.basis === "classificador" ? "A IA identificou os dois lados na conversa."
+          : review.consulted ? "As evidências de autoria são contraditórias."
+          : "A verificação usou apenas os dados locais."}
+      </div>
+    </>
+  );
+}
+
+function signalLabel(item: ScreeningPage["data"][number]) {
+  if (item.cue === "mencao") return "Menção a conferir";
+  if (item.role?.warning || item.role?.author === "consultoria" || item.role?.basis === "conflito") {
+    return "Solicitação a conferir";
+  }
+  return "Possível pedido";
+}
+
+type Mode = "contexto" | "papeis";
+type ReviewState = "idle" | "loading" | "error" | "stale" | ContextResult | RoleReview;
+
+function validReview(data: ContextResult | RoleReview, mode: Mode) {
+  if (!data || typeof data !== "object") return false;
+  if ("role" in data) {
+    const r = data.role;
+    const partial = data.partialAuthor;
+    if (partial !== undefined && (!data.consulted || data.missing !== "outro_lado" ||
+      r?.author !== "indeterminado" || r.basis !== "ausente" ||
+      (partial !== "cliente" && partial !== "consultoria") ||
+      (r.warning !== undefined && (partial !== "consultoria" || !["oferta", "compra"].includes(r.warning))))) return false;
+    return mode === "papeis" && typeof data.consulted === "boolean" && !!r &&
+      (data.missing === undefined || (data.consulted && r.author === "indeterminado" &&
+        (data.missing === "autor" || data.missing === "outro_lado"))) &&
+      Object.hasOwn(authors, r.author) && Object.hasOwn(basis, r.basis) &&
+      (r.warning === undefined || Object.hasOwn(warnings, r.warning));
+  }
+  if (mode !== "contexto" || !Object.hasOwn(verdicts, data.verdict) || typeof data.sampled !== "boolean") return false;
+  const needsExcerpt = data.verdict === "pedido" || data.verdict === "negociacao" ||
+    (data.verdict === "inconclusivo" && data.reason === "vigencia");
+  return needsExcerpt === ("excerpt" in data) &&
+    (!("excerpt" in data) || (typeof data.excerpt === "string" && !!data.excerpt.trim()));
+}
+
+function ContextCheck({ source, includeLinked, disabled, mode, state, setState, attribution }: {
   source: ContextSource;
   includeLinked: boolean;
-  scanning: boolean;
+  disabled: boolean;
+  mode: Mode;
+  attribution?: "outro_trecho" | "parcial" | "incerta";
   state: ReviewState;
   setState: (next: ReviewState) => void;
 }) {
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
+  const roles = mode === "papeis";
 
   async function check() {
-    if (scanning || active.current || (state !== "idle" && state !== "error")) return;
+    if (disabled || active.current || (state !== "idle" && state !== "error")) return;
     const controller = new AbortController();
     active.current = controller;
     setState("loading");
     try {
-      const { data } = await fetchJson<{ data: ContextResult }>("/api/opportunities/screening", {
+      const { data } = await fetchJson<{ data: ContextResult | RoleReview }>("/api/opportunities/screening", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ meetingId: source.meetingId, revision: source.revision, includeLinked }),
+        body: JSON.stringify({ meetingId: source.meetingId, revision: source.revision, includeLinked,
+          ...(roles ? { mode } : {}) }),
         signal: controller.signal,
       });
-      if (controller.signal.aborted) return;
-      if (!data || !Object.hasOwn(verdicts, data.verdict) || typeof data.sampled !== "boolean") {
-        setState("error");
-        return;
-      }
-      const needsExcerpt = data.verdict === "pedido" || data.verdict === "negociacao" ||
-        (data.verdict === "inconclusivo" && data.reason === "vigencia");
-      if (needsExcerpt !== ("excerpt" in data) ||
-          ("excerpt" in data && (typeof data.excerpt !== "string" || !data.excerpt.trim()))) {
-        setState("error");
-        return;
-      }
-      setState(data);
+      if (!controller.signal.aborted) setState(validReview(data, mode) ? data : "error");
     } catch (error) {
       if (!controller.signal.aborted) setState(error instanceof ApiError && error.status === 409 ? "stale" : "error");
     } finally {
@@ -80,30 +161,34 @@ function ContextCheck({ source, includeLinked, scanning, state, setState }: {
       {typeof state === "string" && state !== "stale" && (
         <>
           <span>
-            Ao confirmar, você envia trechos à TypeSafe. Em conversas curtas, isso pode incluir toda a transcrição.
-            Não há garantia de anonimização. Cada consulta pode gerar até duas chamadas pagas.
-            A análise preserva os indícios locais e não cria negócios.
+            {roles
+              ? "Para avaliar a autoria, o TypeSafe pode receber falas completas em até uma chamada paga. Não há garantia de anonimização. Identificar o autor não confirma uma venda."
+              : "Ao confirmar, você envia trechos à TypeSafe. Em conversas curtas, isso pode incluir toda a transcrição. Não há garantia de anonimização. Cada consulta pode gerar até duas chamadas pagas. A análise preserva os indícios locais e não cria negócios."}
           </span>
-          <Button variant="outline" disabled={scanning || state === "loading"} onClick={check}>
-            {state === "loading" ? "Consultando…" : "Conferir contexto com IA"}
+          <Button variant="outline" disabled={disabled} onClick={check}>
+            {state === "loading" ? "Consultando…" : roles ? "Conferir autoria com IA" : "Conferir contexto com IA"}
           </Button>
         </>
       )}
       <div role="status" aria-atomic="true">
         {state === "loading" && "A IA está analisando a conversa."}
-        {typeof state === "object" && (
+        {typeof state === "object" && ("role" in state ? (
+          <AuthorResult review={state} />
+        ) : (
           <>
-            <strong>Leitura da IA · {verdicts[state.verdict]}</strong>
+            <strong>Leitura da IA · {attribution === "parcial" ? "Possível pedido do cliente · autoria parcial"
+              : attribution === "incerta" ? "Pedido possível com autoria em dúvida" : verdicts[state.verdict]}</strong>
+            {attribution === "incerta" && <div>A análise de autoria não confirmou que essa frase veio do comprador.</div>}
+            {attribution === "outro_trecho" && <div>O contexto cita outra fala. A autoria acima vale apenas para o trecho da triagem local.</div>}
             {state.verdict === "inconclusivo" && state.reason === "vigencia" && (
               <div>A frase indica uma tratativa comercial. Não ficou claro se ela continuava aberta ao final da conversa.</div>
             )}
             {"excerpt" in state && <blockquote>“{state.excerpt}”</blockquote>}
             {state.sampled && <div>A IA analisou apenas uma amostra da conversa.</div>}
           </>
-        )}
+        ))}
       </div>
-      {state === "stale" && <span role="alert">A fonte mudou. Reinicie a triagem para atualizar as conversas.</span>}
-      {state === "error" && <span role="alert">Não foi possível conferir o contexto com IA. Tente novamente.</span>}
+      {state === "error" && <span role="alert">Não foi possível conferir {roles ? "a autoria" : "o contexto"} com IA. Tente novamente.</span>}
     </>
   );
 }
@@ -120,17 +205,31 @@ function ContextReview({ sources, cues, includeLinked, scanning, onCheckingChang
   const [reviews, setReviews] = useState(() => new Map<string, ReviewState>());
   const selected = sources.find(source => source.meetingId === meetingId);
   const key = selected ? `${selected.meetingId}:${selected.revision}` : "";
-  const state = reviews.get(key) ?? "idle";
-  function updateReview(next: ReviewState) {
-    setReviews(previous => new Map(previous).set(key, next));
+  const context = reviews.get(key) ?? "idle";
+  const roles = reviews.get(key + ":papeis") ?? "idle";
+  const stale = context === "stale" || roles === "stale";
+  const busy = context === "loading" || roles === "loading";
+  function updateReview(id: string, next: ReviewState) {
+    setReviews(previous => new Map(previous).set(id, next));
     onCheckingChange(next === "loading");
+  }
+  const selectedCue = cues.find(item => item.meetingId === meetingId);
+  // Cada análise pode selecionar uma fala diferente. A segunda opinião só
+  // qualifica o veredito exibido quando se refere à mesma citação.
+  let attribution: "outro_trecho" | "parcial" | "incerta" | undefined;
+  if (selectedCue && typeof context === "object" && "excerpt" in context && typeof roles === "object" && "role" in roles) {
+    if (selectedCue.excerpt !== context.excerpt) attribution = "outro_trecho";
+    else if (context.verdict === "pedido") {
+      if (roles.partialAuthor === "cliente") attribution = "parcial";
+      else if (roles.role.author !== "cliente" || roles.role.warning) attribution = "incerta";
+    }
   }
   const flagged = new Set(cues.map(item => item.meetingId));
   const localStatus = (id: string) => flagged.has(id) ? "Com indício local" : "Sem indício local";
   return (
     <section className={styles.context} aria-label="Contexto com IA">
       <label htmlFor="screening-source">Contexto com IA (opcional)</label>
-      <select className="ds-input" id="screening-source" value={meetingId} disabled={state === "loading"}
+      <select className="ds-input" id="screening-source" value={meetingId} disabled={busy}
         onChange={event => setMeetingId(event.target.value)}>
         <option value="">Escolha uma conversa verificada</option>
         {sources.map(source => (
@@ -149,8 +248,20 @@ function ContextReview({ sources, cues, includeLinked, scanning, onCheckingChang
             {" · "}{localStatus(meetingId)}
             {" · "}{selected.linked ? "Com negócio vinculado" : "Sem negócio vinculado"}
           </div>
-          <ContextCheck key={key} source={selected} includeLinked={includeLinked}
-            scanning={scanning} state={state} setState={updateReview} />
+          {stale ? <span role="alert">A fonte mudou. Reinicie a triagem para atualizar as conversas.</span> : (
+            <>
+              {selectedCue && (
+                <>
+                  <blockquote>{selectedCue.excerpt}</blockquote>
+                  <ContextCheck key={key + ":papeis"} source={selected} includeLinked={includeLinked} mode="papeis"
+                    disabled={scanning || busy} state={roles} setState={next => updateReview(key + ":papeis", next)} />
+                </>
+              )}
+              <ContextCheck key={key} source={selected} includeLinked={includeLinked} mode="contexto"
+                attribution={attribution}
+                disabled={scanning || busy} state={context} setState={next => updateReview(key, next)} />
+            </>
+          )}
         </>
       )}
     </section>
@@ -182,7 +293,11 @@ export function CommercialScreening({ hidden }: { hidden: boolean }) {
       if (controller.signal.aborted) return;
       const cues = new Map(previous?.data.map(item => [item.meetingId, item]));
       const sources = new Map(previous?.contextSources?.map(source => [source.meetingId, source]));
-      for (const source of page.contextSources ?? []) sources.set(source.meetingId, source);
+      for (const source of page.contextSources ?? []) {
+        // Uma nova revisão pode ter perdido o sinal da página anterior.
+        cues.delete(source.meetingId);
+        sources.set(source.meetingId, source);
+      }
       for (const item of page.data) cues.set(item.meetingId, item);
       setResults({
         data: Array.from(cues.values()),
@@ -248,16 +363,13 @@ export function CommercialScreening({ hidden }: { hidden: boolean }) {
           {loading && (results ? " · " : "")}
           {loading && "Verificando conversas…"}
         </p>
-        {results?.contextSources && results.contextSources.length > 0 && (
-          <ContextReview sources={results.contextSources} cues={results.data} includeLinked={includeLinked}
-            scanning={loading} onCheckingChange={setChecking} />
-        )}
         {results && results.data.length > 0 && (
           <ul className={styles.results}>
             {results.data.map(item => (
               <li key={item.meetingId}>
-                <strong>{item.cue === "pedido" ? "Possível pedido" : "Menção a conferir"}</strong>
+                <strong>{signalLabel(item)}</strong>
                 {" · "}{item.linked ? "Com negócio vinculado" : "Sem negócio vinculado"}
+                <Attribution role={item.role} />
                 <blockquote>{item.excerpt}</blockquote>
                 <a href={`/conversas/${encodeURIComponent(item.meetingId)}`} target="_blank" rel="noopener noreferrer" title="Abrir em nova aba">
                   {item.title || "Abrir conversa"}
@@ -266,6 +378,10 @@ export function CommercialScreening({ hidden }: { hidden: boolean }) {
               </li>
             ))}
           </ul>
+        )}
+        {results?.contextSources && results.contextSources.length > 0 && (
+          <ContextReview sources={results.contextSources} cues={results.data} includeLinked={includeLinked}
+            scanning={loading} onCheckingChange={setChecking} />
         )}
         {status === "error" && <p role="alert">Não foi possível verificar este lote de conversas.</p>}
         {!complete && (

@@ -5,6 +5,7 @@ import { ZodError } from 'zod';
 import { analyze, prepare } from '@/lib/human-review';
 import { checkAppSources, prepareAppSample } from '@/lib/human-review/app-sample';
 import { auditScreenedAlerts, compareTriage } from '@/lib/human-review/triage';
+import { checkMeetingHoldout } from '@/lib/human-review/meeting-holdout';
 import { renderReview } from '@/lib/human-review/form';
 
 function read(path: string) {
@@ -35,6 +36,10 @@ function main([command, input, ...args]: string[]) {
     console.log(JSON.stringify({ batch: key.batch, selected: key.cases.length, eligibleMeetings: key.eligibleMeetings }));
     return;
   }
+  if (command === 'check-holdout' && input && args.length === 1) {
+    console.log(JSON.stringify(checkMeetingHoldout(read(input), read(args[0]))));
+    return;
+  }
   if (command === 'audit-alerts' && input && args.length >= 2) {
     console.log(JSON.stringify(auditScreenedAlerts(read(input), args.map(read)), null, 2));
     return;
@@ -58,7 +63,7 @@ function main([command, input, ...args]: string[]) {
     console.log(JSON.stringify(analyze(key, args.map(read)), null, 2));
     return;
   }
-  throw new Error('Uso: prepare-app entrada.json manifesto.json pasta [tamanho] [seed] [corte] | analyze-app gabarito.json manifesto.json votos.json [...] | prepare entrada.json pasta [tamanho] [seed] [corte] | audit-alerts inventario.json voto1.json voto2.json [...] | triage recortes.json extracao.json votos.json [...] | analyze gabarito.json revisor.json [...]');
+  throw new Error('Uso: check-holdout reunioes.json inventario.json | prepare-app entrada.json manifesto.json pasta [tamanho] [seed] [corte] | analyze-app gabarito.json manifesto.json votos.json [...] | prepare entrada.json pasta [tamanho] [seed] [corte] | audit-alerts inventario.json voto1.json voto2.json [...] | triage recortes.json extracao.json votos.json [...] | analyze gabarito.json revisor.json [...]');
 }
 
 try { main(process.argv.slice(2)); }

@@ -5,6 +5,9 @@ import { actionClause, rejectsAction, retractsAction } from '@/lib/qualification
 // conferência, mas não fornece resposta a C2 nem altera a qualificação.
 const TOPIC = /\b(?:propostas?|contrapropostas?|ofertas?|orcamentos?|cotac(?:ao|oes)|cot(?:ar|a|e|em)|orc(?:ar|a|e|em)|escopo|precificacao|precos?|valor(?:es)?|custos?|consultorias|fornecedores|prestadores|quanto|total|estimativa|investimento|honorarios|mensalidade|tarifa|mil|reais|condicao|condicoes|contratacao|renovacao|aditivo|adicional|minuta|pagamento|pacote|alternativas|desconto|contrato|contratar|fechar)\b/;
 const OTHER_MEANING = [
+  /\b(?:titulo|assunto|mensagem|pergunta) (?:era|foi|dizia|e) [“"«]/,
+  /\bpergunt(?:ou|aram|am|ava|avam) (?:ate |para )?quando\b[^,;:]{0,72}\b(?:proposta|cotacao|orcamento)\b/,
+  /\bproposta (?:de alteracao (?:do|da) (?:regimento|estatuto)|de emenda|de votacao)\b/,
   /\b(?:atividades?|acoes|acao|ideias?|medidas?|solucoes|solucao|tarefas?|datas?|metas?|metodologias?) propostas?\b/,
   /\bproposta (?:de (?:valor|emprego|cargo|melhoria|lei|macroagenda|politica|conteudo|pauta)|salarial|pedagogica|curricular|por (?:voce|ele|ela|nos|mim|eles|elas))\b/,
   /\b(?:curriculo|vaga|emprego|recrutador|entrevista)\b.{0,38}\bproposta de trabalho\b/,
@@ -80,7 +83,7 @@ function priceRequest(text: string) {
 
 // O indício citado deve estar na frase. As falas próximas podem demonstrar
 // a relação entre as partes ou a decisão ainda pendente, nunca criar o objeto.
-const SIMULATED = /\b(?:empresa ficticia|(?:n[oa]|nes(?:t|s)[ae]) (?:slide|exercicio|simulacao|dinamica)|hora do exercicio|testar o audio|gravar a resposta|encenar|faz de conta|finja que|aula de vendas|treinamento de vendas|curso de vendas)\b/;
+const SIMULATED = /\b(?:empresa ficticia|(?:n[oa]|nes(?:t|s)[ae]) (?:slide|exercicio|simulacao|dinamica)|hora do exercicio|testar o audio|gravar a resposta|encenar|faz de conta|finja que|aula de vendas|curso de vendas|(?:no|neste|nesse|durante o) treinamento de vendas|simulacao)\b/;
 const EXECUTING = /\b(?:contrato vigente|contrato atual|contrato assinado|ja (?:foi |esta )?contratad[oa]|conferir a nota|nota fiscal emitida|anexar a medicao|ja esta incluso)\b/;
 const EXPANSION = /\b(?:renovacao|renovar|expansao|ampliacao|aditivo|adicional|nova unidade|turma extra)\b/;
 const DECISION = /\b(?:decid\w*|decisao|aprovacao|aprovar|avali\w*|compar\w*|negoci\w*|revisando|deliber\w*|votacao|bater o martelo|conselho|comite|suprimentos|compras|diretoria|fech\w*|assinar|assinatura|contratar|contratacao|rodada final|em pauta|na pauta|levar a oferta|alcada)\b/;
@@ -104,19 +107,71 @@ function contextualCue(text: string, context: string) {
   return transaction || object || offer ? 'mencao' : null;
 }
 
-function screeningCue(text: string, context: string) {
+// O prazo deve ser de entrega da oferta pelo interlocutor. Perguntar pela
+// validade da proposta ou pela data de execução não é pedir seu envio.
+const DEADLINE = /^(?:(?:entao|e|por favor)[, ]+)?(?:(?:ate |para |pra )?quando|(?:ate |em )?que dia|(?:em |daqui a )?quanto tempo|qual (?:e |seria )?o prazo (?:para|pra)(?: que)?) /;
+const DUE_DATE = /^ate (?:amanha|hoje|(?:o )?dia \d{1,2}|(?:segunda|terca|quarta|quinta|sexta)(?:-feira)?),? /;
+const DELIVERY = /^(?:(?:envi|mand|encaminh|pass|prepar|elabor|apresent|entreg)(?:a|am|ar|arem|ariam?|assem?)|entreguem?|remeter(?:em)?) /;
+const DESTINATION = /^(?:por e-?mail|por escrito|para mim|para nos|(?:para|pra) (?:a )?gente|(?:a|para a) diretoria|ao (?:nosso )?(?:juridico|comite)) /;
+const DOCUMENT = /^(?:(?:a|o|uma?|essa|esse|sua|seu|nova|novo) ){0,3}(?:proposta|cotacao|orcamento)\b/;
+
+// O documento precisa ser o objeto da entrega. Uma ata sobre uma proposta
+// ou a aprovação de uma cotação não são solicitações de uma oferta.
+function asksForDelivery(request: string, hasDeadline: boolean) {
+  const imperative = request.match(/^(?:manda|envia|passa) (?:pra|para) (?:a )?gente /);
+  if (imperative) return DOCUMENT.test(request.slice(imperative[0].length));
+  const command = request.match(/^(?:gostariamos|gostaria|quero|queremos|preciso|precisamos) que voces? /)?.[0];
+  if (!command && !request.endsWith('?')) return false;
+  const prefix = command ?? request.match(/^(?:(?:seria possivel|e possivel|da para|da pra|tem como) )?(?:voces? )?(?:(?:conseguiriam?|conseguem?|poderiam?|podem?|vao|vai) )?/)?.[0];
+  if (!prefix) return false;
+  const action = request.slice(prefix.length);
+  if (!command && !/\bvoces?\b/.test(prefix) && !/^(?:me|nos) /.test(action)) return false;
+  const phrase = action.replace(/^(?:me|nos) /, '');
+  const verb = phrase.match(DELIVERY)?.[0];
+  if (!verb || !DOCUMENT.test(phrase.slice(verb.length).replace(DESTINATION, ''))) return false;
+  // Uma pergunta sobre o que o fornecedor costuma fazer não basta.
+  return Boolean(command) || hasDeadline || /ariam? $/.test(verb) ||
+    /\b(?:possivel|da para|da pra|tem como|conseguiriam?|poderiam?)\b/.test(prefix);
+}
+
+// Uma pergunta sobre o procedimento precisa de apoio de outra frase.
+// A resposta não vira parte da citação e não confirma a identidade do cliente.
+function proposalInquiry(text: string, before: string, after: string) {
+  if (!text.endsWith('?')) return false;
+  const obtain = /\b(?:obter|receber|conseguir|solicitar|pedir) (?:uma? |a |o )?(?:proposta|cotacao|orcamento)\b/;
+  const procedure = /\b(?:como|qual|quais|com quem|que dados|o que|formulario|primeiro passo|preciso agendar|cadastro|que documentos|que informacoes)\b/;
+  const considering = /\b(?:contratacao|contratar|contratamos|escolhendo|cotando|selecionando|avaliando|buscando|comparando|procurando)\b/;
+  const channel = /\bpedido de (?:orcamento|proposta|cotacao)\b/.test(text) &&
+    /\b(?:canal|por onde|e feito|como faco)\b/.test(text);
+  if ((channel || (obtain.test(text) && procedure.test(text))) && considering.test(before)) return true;
+
+  if (!/^voces? (?:faz|fazem|elaboram?|preparam?|montam?|enviam?) (?:alguma? |uma? |a |o )?(?:proposta|cotacao|orcamento)\b/.test(text)) return false;
+  const steps = /\bcomo (?:que )?(?:(?:eu|nos|a gente|voces?) )?(?:faz|fazemos|funciona|proced\w*)\b/;
+  const answer = /\b(?:a gente|nos|eu) (?:mand\w*|envi\w*|prepar\w*|elabor\w*) (?:uma? |a |o )?(?:proposta|cotacao|orcamento)\b/;
+  return (steps.test(before) || steps.test(after)) && (answer.test(after) || DECISION.test(before));
+}
+
+function screeningCue(text: string, context: string, before: string, after: string) {
   const external = /\b(?:terceir[oa]|outr[oa]|outras?) (?:empresa|fornecedor|consultoria)\b.{0,30}\b(?:vai fazer|vai executar|foi contratad[ao])\b/;
   if (external.test(context) || /\b(?:voces? so (?:liberam|apoiam)|proposta d[ao] (?:fornecedor|concorrente))\b/.test(context)) return null;
   if (SIMULATED.test(context) || (EXECUTING.test(context) && !EXPANSION.test(context))) return null;
   if (/\bme passa um valor\b/.test(text) && !TERMS.test(context) && !PRICED.test(context)) return null;
+  if (/\btreinamento de vendas\b/.test(context) && !/\b(?:contratar|contratacao)\b/.test(before)) return null;
+  if (/\bproposta de (?:tema|alteracao d[oa])\b/.test(text) && /\b(?:assembleia|votacao|votar)\b/.test(context)) return null;
+  const question = text.replace(/^(?:cliente|comprador|contratante):\s*/, '');
+  const request = question.replace(DEADLINE, '').replace(DUE_DATE, '');
+  const hasDeadline = request !== question;
+  if (hasDeadline && /^(?:eu|a gente|noss[ao]s?|os|as)\b/.test(request) && !/\bque voces?\b/.test(request)) return null;
+  if (hasDeadline && /\b(?:aceite|validade|aprovacao|copia|execucao|pagamento) (?:da|do) (?:proposta|orcamento|cotacao)\b/.test(request)) return null;
   // Distinguir oferta do próprio fornecedor, avaliação e solicitação.
   const offering = /\b(?:quer(?:em)? que (?:eu|a gente)|posso|podemos|devo|vou|vamos) (?:lhes? |te |para voces? )?(?:envi\w*|mand\w*|prepar\w*|encaminh\w*|cot\w*|orc\w*)\b/;
   const ownOffer = /\b(?:eu|a gente|nos) (?:pode|podemos|poderia|consegue|conseguimos)\b.{0,24}\b(?:mandar|enviar|montar|preparar|cotar|orcar)\b/;
   const described = /\b(?:ele|ela|a gente|empresa|cliente|equipe|pessoal|fornecedor|quem|que) (?:te |nos |me )?(?:manda|envia|faz)\b/;
   const assessment = /\b(?:avaliar|avalie|analisar|analise|entender|estudar|conferir|discutir)\b.{0,26}\b(?:proposta|orcamento|cotacao)\b/;
   if (!offering.test(text) && !ownOffer.test(text) && !described.test(text) && !assessment.test(text) &&
-      (priceRequest(text) || REQUEST.some(pattern => pattern.test(text)))) return 'pedido';
-  return NEGOTIATION.some(pattern => pattern.test(text)) ? 'mencao' : contextualCue(text, context);
+      (priceRequest(text) || asksForDelivery(request, hasDeadline) || REQUEST.some(pattern => pattern.test(text)))) return 'pedido';
+  return NEGOTIATION.some(pattern => pattern.test(text)) || proposalInquiry(question, before, after)
+    ? 'mencao' : contextualCue(text, context);
 }
 
 // Em falas longas, só citar um intervalo contínuo e delimitado por pontuação.
@@ -140,21 +195,30 @@ function* excerpts(sentence: string) {
 // Uma desistência posterior invalida os sinais anteriores. Cancelar a agenda
 // ou mudar a data de uma reunião, sozinho, não cancela o pedido.
 const WITHDRAWN = [
+  /\bnao,? obrigad[oa],? (?:faremos|vamos fazer|resolveremos) (?:tudo |isso )?internamente[.!]*$/,
+  /\bnao precisamos (?:mais )?(?:(?:de|da|do|dessa|desse) )?(?:uma? )?(?:proposta|cotacao|orcamento)[.!]*$/,
   /\b(?:desconsider\w*|retiro|retiramos|cancel\w*) (?:meu |nosso |o |a |esse |essa )?(?:pedido|cotacao|proposta|orcamento|consulta|compra)\b/,
   /\b(?:proposta|cotacao|compra|pedido|orcamento)(?: comercial| tecnica)? (?:foi |esta )?(?:cancelad[ao]|recusad[ao]|rejeitad[ao])\b/,
   /\bnao (?:quero|queremos|preciso|precisamos) (?:mais )?(?:de )?(?:receber|solicitar|pedir) (?:a |o |uma? )?(?:proposta|cotacao|orcamento)\b/,
   /\bnao (?:enviem?|mandem?|encaminhem?)(?: mais)? (?:a |o |essa |esse )?(?:proposta|cotacao|orcamento)\b/,
-  /\b(?:nao (?:temos|tenho) mais interesse|nao enviem? mais|desistimos da compra)\b/,
+  /\bnao (?:temos|tenho|ha) (?:mais )?interesse(?: (?:na proposta|em prosseguir|em contratar voces|em receber (?:a |uma? |o )?(?:proposta|cotacao|orcamento)))?[.!]*$/,
+  /\b(?:nao enviem? mais|desistimos da compra)\b/,
   /\b(?:encerr\w*|suspend\w*|abandon\w*) (?:a |essa |aquela |o |esse )?(?:cotacao|proposta|pedido|negociacao|compra)\b/,
   /\b(?:decidimos|decidiram|optamos|optaram) (?:por )?nao (?:contratar|prosseguir|comprar|seguir)\b/,
   /\b(?:cancela|desconsider\w*|esquece) (?:o que (?:eu )?pedi|isso|o que (?:eu )?falei)\b/,
-  /\b(?:decidimos|vamos|a gente vai) (?:fazer|resolver) (?:internamente|por conta propria)\b/,
   /^(?:entao,? )?(?:pode cancelar|mudamos de ideia|deixa (?:isso )?para la|vamos deixar (?:isso )?para depois)[.!]*$/,
 ];
 
 export function screeningWithdrawn(text: string) {
   const normalized = fold(text);
   if (/\bnao (?:vamos |quero |queremos )?(?:cancel\w*|desist\w*|retir\w*|desconsider\w*)\b/.test(normalized)) return false;
+  // Uma reunião interna, uma alternativa descartada ou outro curso já
+  // contratado não resolvem a decisão sobre esta oferta.
+  const decision = normalized.replace(/^(?:cliente|comprador|contratante): /, '')
+    .replace(/^nao,? obrigad[oa][,;] /, '').replace(/^(?:entao,? |nos )?(?:ja )?/, '');
+  const alternative = /^(?:(?:fechamos|assinamos|ficamos) com |contratamos )(?:outr[oa](?: (?:fornecedora?|empresa|consultoria|prestadora?))?|a concorrencia)[.!]*$/;
+  const internal = /^(?:decidimos|vamos|optamos por|a gente vai) (?:manter|seguir|continuar|fazer|resolver) (?:o trabalho |o projeto |tudo |isso )?(?:com (?:a |nossa )?equipe interna|internamente|por conta propria)[.!]*$/;
+  if (alternative.test(decision) || internal.test(decision)) return true;
   return retractsAction(text) || WITHDRAWN.some(pattern => pattern.test(normalized));
 }
 
@@ -168,11 +232,11 @@ export function screenTurns(transcription: string, turns: { text: string }[]) {
     if (!TOPIC.test(whole) || rejectsAction(text)) continue;
     const action = actionClause(whole);
     if (OTHER_MEANING.some(pattern => pattern.test(action))) continue;
-    const before = turns.slice(Math.max(last + 1, i - 3), i).map(t => t.text.slice(-400)).join(' ');
-    const after = turns.slice(i + 1, i + 4).map(t => t.text.slice(0, 400)).join(' ');
+    const before = fold(turns.slice(Math.max(last + 1, i - 3), i).map(t => t.text.slice(-400)).join(' '));
+    const after = fold(turns.slice(i + 1, i + 4).map(t => t.text.slice(0, 400)).join(' '));
     for (const excerpt of excerpts(text)) {
-      const context = fold([before, excerpt, after].join(' '));
-      const cue = screeningCue(excerpt === text ? action : fold(excerpt), context);
+      const context = [before, fold(excerpt), after].join(' ');
+      const cue = screeningCue(excerpt === text ? action : fold(excerpt), context, before, after);
       if (!cue || (cue === 'mencao' && mention)) continue;
       const key = excerpt.replace(/\s+/g, ' ');
       if (checked.has(key)) continue;

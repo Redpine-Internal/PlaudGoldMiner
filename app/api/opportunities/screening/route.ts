@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto';
 import { analyzeContext } from '@/lib/qualification/contextual';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { readSpeakerSides, speakerLabel, SPEAKER_SIDES_VERSION } from '@/lib/conversations/speaker-sides-store';
-import type { QualificationInput } from '@/lib/qualification/engine';
+import { screeningSides } from '@/lib/conversations/speaker-sides-store';
+import { assessCommercialRole } from '@/lib/qualification/commercial-role';
+import { reviewCommercialRole } from '@/lib/qualification/role-review';
 import { miningEligibleSql } from '@/lib/conversations/classification';
 import { pool } from '@/lib/db';
 import { screenConversation } from '@/lib/qualification/engine';
@@ -68,21 +69,6 @@ function contextualSource(source: Source) {
   return source.type !== 'reuniao_interna' && source.type !== 'informal';
 }
 
-// Somente os lados ligados à versão atual. Não chamar o classificador de
-// falantes nesta rota nem inferir autoria pela ordem em que alguém aparece.
-function verifiedSides(source: Source) {
-  const stored = readSpeakerSides({ speaker_sides: source.sides });
-  const sides: QualificationInput['sides'] = {};
-  if (stored?.v === SPEAKER_SIDES_VERSION) {
-    for (const item of stored.sides) {
-      const label = speakerLabel(item.label);
-      if (!/^(Speaker|Locutor) \d+$/.test(label)) continue;
-      sides[label] = sides[label] && sides[label] !== item.side ? 'indeterminado' : item.side;
-    }
-  }
-  return sides;
-}
-
 function revision({ id, title, date, transcription, linked, type, sides }: Source) {
   return createHash('sha256').update(JSON.stringify([id, title, date, transcription, linked, type, sides])).digest('hex');
 }
@@ -108,11 +94,14 @@ export async function GET(request: NextRequest) {
       LIMIT $4`, [includeLinked, after?.id ?? null, after?.date ?? null, PAGE_SIZE + 1]);
 
     const page = rows.slice(0, PAGE_SIZE);
-    const data = page.flatMap(({ id, title, date, transcription, linked }) => {
+    const data = page.flatMap(({ id, title, date, transcription, linked, sides }) => {
       const signal = screenConversation(transcription);
-      return signal ? [{
+      if (!signal) return [];
+      const role = assessCommercialRole(transcription, signal, screeningSides(sides));
+      return [{
         meetingId: id, title, date, linked, cue: signal.cue, excerpt: transcription.slice(...signal.span),
-      }] : [];
+        ...(role.basis !== 'ausente' || role.warning ? { role } : {}),
+      }];
     });
     const last = page.at(-1);
     const nextCursor = last && rows.length > PAGE_SIZE
@@ -130,9 +119,10 @@ export async function GET(request: NextRequest) {
 }
 
 const selection = z.strictObject({
+  mode: z.literal('papeis').optional(),
   meetingId: z.guid(), revision: z.string().regex(/^[a-f0-9]{64}$/), includeLinked: z.boolean(),
 });
-type Job = { controller: AbortController; waiting: number; result: ReturnType<typeof analyzeContext> };
+type Job = { controller: AbortController; waiting: number; result: ReturnType<typeof analyzeContext> | ReturnType<typeof reviewCommercialRole> };
 const pending = new Map<string, Job>();
 const changed = () => reply({ error: 'A conversa mudou. Reinicie a triagem.' }, 409);
 
@@ -145,14 +135,16 @@ async function currentSource(input: z.infer<typeof selection>) {
 
 // Um cancelamento não interrompe a consulta de outra aba que ainda aguarda.
 // Quando todos saem, não iniciar outra chamada paga.
-async function consult(source: Source, key: string, signal: AbortSignal) {
+async function consult(source: Source, input: z.infer<typeof selection>, signal: AbortSignal) {
+  const key = (input.mode ?? 'contexto') + '/' + input.revision;
   if (signal.aborted) return null;
   let job = pending.get(key);
   if (!job) {
     const controller = new AbortController();
-    const result = analyzeContext(source.transcription, undefined, {
-      sides: verifiedSides(source), signal: controller.signal,
-    });
+    const sides = screeningSides(source.sides);
+    const result = input.mode === 'papeis'
+      ? reviewCommercialRole(source.transcription, sides, controller.signal)
+      : analyzeContext(source.transcription, undefined, { sides, signal: controller.signal });
     job = { controller, waiting: 0, result };
     pending.set(key, job);
   }
@@ -188,7 +180,8 @@ export async function POST(request: NextRequest) {
     if (!source) return changed();
     // A chave inclui a reunião e a revisão da evidência. As conexões ficam
     // livres durante as chamadas externas. Nunca reutilizar um resultado antigo.
-    const data = await consult(source, input.data.revision, request.signal);
+    if (input.data.mode === 'papeis' && !screenConversation(source.transcription)) return changed();
+    const data = await consult(source, input.data, request.signal);
     if (!data || request.signal.aborted) return reply({ error: 'Análise indisponível.' }, 502);
     if (!await currentSource(input.data)) return changed();
     return reply({ data });

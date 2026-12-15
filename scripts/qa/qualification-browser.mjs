@@ -15,6 +15,7 @@ try {
     let qualificationEnabled = true;
     const scans = [];
     const consultations = [];
+    const roleChecks = [];
     const withoutCue = Array.from({ length: 25 }, (_, index) => ({
       meetingId: 'sem-' + index, revision: 'v' + index, title: 'Reunião ' + index, date: null, linked: false,
     }));
@@ -27,6 +28,11 @@ try {
     const late = new Promise(resolve => { releaseLate = resolve; });
     const cue = { meetingId: 'inicial', title: 'Conversa inicial', date: '2026-05-01', cue: 'pedido',
       excerpt: 'Podem enviar o orçamento?', linked: false };
+    let partialCases = false;
+    const samples = ['cliente', 'consultoria', 'outro-trecho', 'bilateral', 'invalida', 'mencao'].map(id => ({
+      ...cue, meetingId: id, revision: 'r-' + id, title: 'Reunião ' + id,
+      ...(id === 'mencao' ? { cue: 'mencao', excerpt: 'Recebemos a proposta comercial.' } : {}),
+    }));
     const cursor = 'lote+/=?';
     await page.route('**/*', async route => {
       const request = route.request();
@@ -39,10 +45,34 @@ try {
         if (request.method() === 'POST') {
           assert.equal(request.headers()['content-type'], 'application/json');
           const body = request.postDataJSON();
+          if (partialCases) {
+            const id = body.meetingId;
+            assert.equal(body.revision, 'r-' + id);
+            if (body.mode === 'papeis') {
+              roleChecks.push(body);
+              if (id === 'bilateral') return send({ data: {
+                consulted: true, role: { author: 'cliente', basis: 'classificador' },
+              } });
+              return send({ data: {
+                consulted: true, missing: 'outro_lado', partialAuthor: id === 'consultoria' ? 'consultoria' : 'cliente',
+                role: { author: id === 'invalida' ? 'cliente' : 'indeterminado', basis: 'ausente',
+                  ...(id === 'consultoria' ? { warning: 'compra' } : {}) },
+              } });
+            }
+            consultations.push(body);
+            return send({ data: { verdict: 'pedido', excerpt: id === 'outro-trecho' ? quote : cue.excerpt, sampled: false } });
+          }
+          if (body.mode === 'papeis') {
+            roleChecks.push(body);
+            if (roleChecks.length === 2) return send({ data: { consulted: true, missing: 'outro_lado',
+              role: { author: 'indeterminado', basis: 'ausente' } } });
+            return send({ data: { consulted: true, role: { author: 'consultoria', basis: 'classificador', warning: 'compra' } } });
+          }
           consultations.push(body);
           if (body.meetingId === 'vinculada') {
             if (consultations.length === 2) return send({ error: 'Indisponível.' }, 502);
-            return send({ error: 'A conversa mudou.' }, 409);
+            if (consultations.length === 3) return send({ error: 'A conversa mudou.' }, 409);
+            return send({ data: { verdict: 'pedido', excerpt: cue.excerpt, sampled: false } });
           }
           if (body.meetingId === 'sem-0' || body.meetingId === 'sem-4') {
             await (body.meetingId === 'sem-0' ? pending : late);
@@ -56,6 +86,12 @@ try {
         }
         assert.equal(request.method(), 'GET');
         scans.push(Object.fromEntries(searchParams));
+        if (partialCases) {
+          if (searchParams.has('cursor')) return send({
+            data: [], scanned: 1, nextCursor: null, contextSources: [{ ...samples[0], revision: 'nova' }],
+          });
+          return send({ data: samples, contextSources: samples, scanned: samples.length, nextCursor: cursor });
+        }
         if (!searchParams.has('cursor')) return send({
           data: [], scanned: 25, nextCursor: cursor, contextSources: contextEnabled ? withoutCue : undefined,
         });
@@ -134,6 +170,7 @@ try {
     await panel.getByRole('button', { name: 'Tentar novamente' }).click();
     await panel.getByText('50 conversas verificadas · 1 indício').waitFor();
     await panel.getByText('Possível pedido').waitFor();
+    await panel.getByText('Autoria incerta').waitFor();
     await panel.getByText(/Sem negócio vinculado/).waitFor();
     await panel.getByText(/01\/05\/2026/).waitFor();
     await advance.click();
@@ -165,7 +202,9 @@ try {
     assert.equal(await select.getByRole('option').count(), 27);
     assert.equal(await select.getByRole('option', { name: /Conversa vinculada.*Com indício local/ }).count(), 1);
     assert.equal(await select.getByRole('option', { name: /Reunião 0.*Sem indício local/ }).count(), 1);
+    const roleCheck = context.getByRole('button', { name: 'Conferir autoria com IA' });
     await select.selectOption('sem-0');
+    assert.equal(await roleCheck.count(), 0);
     await context.getByText(/trechos à TypeSafe.*toda a transcrição.*Não há garantia de anonimização.*até duas chamadas pagas/).waitFor();
     assert.equal(await context.getByRole('link').getAttribute('href'), '/conversas/sem-0');
     assert.deepEqual(consultations, []);
@@ -184,6 +223,13 @@ try {
 
     await select.selectOption('vinculada');
     assert.equal(await context.getByText(/Leitura da IA/).count(), 0);
+    await roleCheck.click();
+    await context.getByText(/Fala atribuída à consultoria/).waitFor();
+    await context.getByText(/A consultoria pode estar comprando/).waitFor();
+    assert.equal(await roleCheck.count(), 0);
+    assert.deepEqual(roleChecks, [{ meetingId: 'vinculada', revision: 'v25', includeLinked: true, mode: 'papeis' }]);
+    assert.equal(consultations.length, 1);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await check.click();
     await context.getByRole('alert').filter({ hasText: /Não foi possível conferir/ }).waitFor();
     await check.click();
@@ -250,11 +296,68 @@ try {
     await context.getByText(/se ela continuava aberta/).waitFor();
     await context.getByText('“Recebemos a oferta na reunião.”').waitFor();
     assert.equal(consultations.length, 9);
+    await linked.check();
+    await panel.getByText('25 conversas verificadas · 0 indícios').waitFor();
+    await advance.click();
+    await panel.getByText(/Com negócio vinculado/).waitFor();
+    await select.selectOption('vinculada');
+    await check.click();
+    await context.getByText(/Pedido do comprador identificado/).waitFor();
+    await roleCheck.click();
+    await context.getByText(/Faltou confirmar quem representa o outro lado/).waitFor();
+    await context.getByText(/Pedido possível com autoria em dúvida/).waitFor();
+    assert.equal(await context.getByText(/Pedido do comprador identificado/).count(), 0);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    partialCases = true;
+    await restart.click();
+    await panel.getByText('6 conversas verificadas · 6 indícios').waitFor();
+    await select.selectOption('cliente');
+    await check.click();
+    await context.getByText(/Pedido do comprador identificado/).waitFor();
+    await roleCheck.click();
+    await context.getByText('Autoria parcial · provável cliente').waitFor();
+    await context.getByText(/Possível pedido do cliente · autoria parcial/).waitFor();
+    assert.equal(await context.getByText(/Pedido do comprador identificado|Fala atribuída ao cliente/).count(), 0);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await select.selectOption('consultoria');
+    await roleCheck.click();
+    await context.getByText('Autoria parcial · provável consultoria').waitFor();
+    await context.getByText(/A consultoria pode estar comprando/).waitFor();
+    await check.click();
+    await context.getByText(/Pedido possível com autoria em dúvida/).waitFor();
+    assert.equal(await context.getByText(/Pedido do comprador identificado|provável cliente/).count(), 0);
+    await select.selectOption('outro-trecho');
+    await roleCheck.click();
+    await context.getByText('Autoria parcial · provável cliente').waitFor();
+    await check.click();
+    await context.getByText(/O contexto cita outra fala/).waitFor();
+    await context.getByText(/Pedido do comprador identificado/).waitFor();
+    await select.selectOption('bilateral');
+    await roleCheck.click();
+    await context.getByText(/A IA identificou os dois lados/).waitFor();
+    await check.click();
+    await context.getByText(/Pedido do comprador identificado/).waitFor();
+    await select.selectOption('invalida');
+    await roleCheck.click();
+    await context.getByRole('alert').filter({ hasText: /Não foi possível conferir a autoria/ }).waitFor();
+    assert.equal(await context.getByText(/provável cliente/).count(), 0);
+    await select.selectOption('mencao');
+    await roleCheck.click();
+    await context.getByText('Autoria parcial · provável cliente').waitFor();
+    assert.equal(await context.getByText(/Pedido do comprador identificado|Possível pedido do cliente/).count(), 0);
+    await select.selectOption('cliente');
+    await context.getByText(/Possível pedido do cliente · autoria parcial/).waitFor();
+    await advance.click();
+    await panel.getByText('7 conversas verificadas · 5 indícios · Triagem concluída').waitFor();
+    assert.equal(await roleCheck.count(), 0);
+    assert.equal(await context.getByText(/Autoria parcial|Leitura da IA/).count(), 0);
+    assert.equal(roleChecks.length, 8);
+    assert.equal(consultations.length, 14);
     qualificationEnabled = false;
     await page.reload();
     await card.waitFor();
     assert.equal(await panel.count(), 0);
-    assert.equal(scans.length, 9);
+    assert.equal(scans.length, 13);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     assert.deepEqual(errors, []);
     assert.equal(attempts, 2);

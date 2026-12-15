@@ -1,4 +1,4 @@
-import { speakerLabel } from '@/lib/conversations/speaker-sides-store';
+import { MIN_SIDE_CONFIDENCE, speakerLabel } from '@/lib/conversations/speaker-sides-store';
 import { ask, isTypeSafeConfigured, type AnyQuestion, type ScoreAnswer } from '../typesafe-client';
 
 /**
@@ -59,16 +59,7 @@ const CONSULTORIA = 2;
 /** Quanto de fala de um falante vai ao modelo. O papel se revela cedo. */
 const MAX_CHARS_POR_FALANTE = 1800;
 /** Abaixo disto, o falante não tem fala suficiente para julgar. */
-const MIN_CHARS_UTEIS = 120;
-
-/**
- * Confiança mínima para aceitar a classificação.
- *
- * Abaixo disso a distribuição está espalhada — nenhum nível se destaca — e
- * atribuir um lado seria chute com tipo. Vira `indeterminado`, e as perguntas
- * que dependem de lado respondem "não" para esse falante.
- */
-const MIN_CONFIDENCE = 0.4;
+export const MIN_CHARS_UTEIS = 120;
 
 /** Separa a transcrição em falantes e suas falas. */
 export function parseSpeakers(transcription: string): SpeakerTurns[] {
@@ -145,7 +136,8 @@ export async function classifySpeakerSides(
     // Confiança baixa vira indeterminado: a decisão é do instrumento, não do
     // modelo, e atribuir lado sem base inverte o sinal das perguntas seguintes.
     const side: Side =
-      confidence < MIN_CONFIDENCE
+      !Number.isFinite(confidence) || confidence < MIN_SIDE_CONFIDENCE || confidence > 1 ||
+      !Number.isFinite(score) || score < CLIENTE || score > CONSULTORIA
         ? 'indeterminado'
         : nivel === CLIENTE
           ? 'cliente'

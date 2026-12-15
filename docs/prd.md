@@ -303,7 +303,7 @@ Envio manual
 | FR-11.3 | Exclusão deve ser por classificação (`type`), nunca por deleção do registro | P0 |
 | FR-11.4 | Reunião, entrevista e consulta nunca devem ser tratadas como apresentação | P0 |
 
-### FR-12: Qualificação binária *(implementação experimental, desativada por padrão)*
+### FR-12: Qualificação binária *(habilitada no deploy, em validação comercial)*
 
 > Metodologia completa em [`qualificacao-metodologia.md`](./qualificacao-metodologia.md).
 > Substitui o score 0-100 por categorias compostas em código a partir de respostas binárias.

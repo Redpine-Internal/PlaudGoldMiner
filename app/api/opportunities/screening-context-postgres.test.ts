@@ -2,12 +2,15 @@ import { NextRequest } from 'next/server';
 import { Pool } from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTestPostgres, postgresAvailable } from '@/lib/db/test-postgres';
+import * as speakers from '@/lib/ai/services/speaker-side';
 
-const { database, analyzeContext } = vi.hoisted(() => ({
-  database: vi.fn(), analyzeContext: vi.fn(),
+const { database, analyzeContext, reviewCommercialRole } = vi.hoisted(() => ({
+  database: vi.fn(), analyzeContext: vi.fn(), reviewCommercialRole: vi.fn(),
 }));
 vi.mock('@/lib/db', () => ({ get pool() { return database(); } }));
 vi.mock('@/lib/qualification/contextual', () => ({ analyzeContext }));
+
+vi.mock('@/lib/qualification/role-review', () => ({ reviewCommercialRole }));
 
 import { GET, POST } from '@/app/api/opportunities/screening/route';
 
@@ -201,6 +204,77 @@ describe.skipIf(!postgresAvailable)('análise contextual de conversas no Postgre
       'speaker_sides_revision', md5(transcription), 'speaker_sides', $1::jsonb)`, [JSON.stringify({ ...sides, v: 0 })]);
     await post(await current());
     expect(analyzeContext.mock.calls.at(-1)?.[2].sides).toEqual({});
+  });
+
+  it('não chama o serviço de papéis sem pista, nem aceita autoria indicada pelo navegador', async () => {
+    const pick = { ...await current(), mode: 'papeis' };
+    await post(pick, 409);
+    await post({ ...pick, sides: { 'Speaker 1': 'cliente' } }, 400);
+    await post({ ...pick, partialAuthor: 'cliente' }, 400);
+    await post({ ...pick, mode: 'desconhecido' }, 400);
+    expect(reviewCommercialRole).not.toHaveBeenCalled();
+    expect(analyzeContext).not.toHaveBeenCalled();
+  });
+
+  it('entrega a hipótese separada sem alterar a pista, o contexto ou o registro de falantes', async () => {
+    const neutral = 'Precisamos verificar quais documentos estão disponíveis para o próximo encontro. '.repeat(2);
+    const text = 'Speaker 1: ' + neutral + '\nSpeaker 2: ' + neutral + 'Podem enviar uma proposta?';
+    await cluster.pool.query('UPDATE meetings SET transcription=$1', [text]);
+    const before = await get();
+    const real = await vi.importActual<typeof import('@/lib/qualification/role-review')>('@/lib/qualification/role-review');
+    reviewCommercialRole.mockImplementationOnce(real.reviewCommercialRole);
+    const classify = vi.spyOn(speakers, 'classifySpeakerSides').mockResolvedValueOnce({
+      success: true, sides: [
+        { label: 'Speaker 1', score: 1, confidence: 0.92, side: 'indeterminado' },
+        { label: 'Speaker 2', score: 0.17, confidence: 0.77, side: 'cliente' },
+      ],
+    });
+    try {
+      const pick = await current();
+      const body = await post({ ...pick, mode: 'papeis' });
+      expect(body.data).toEqual({
+        consulted: true, partialAuthor: 'cliente', missing: 'outro_lado',
+        role: { author: 'indeterminado', basis: 'ausente' },
+      });
+      expect(classify).toHaveBeenCalledTimes(1);
+      expect(analyzeContext).not.toHaveBeenCalled();
+      expect(await get()).toEqual(before);
+      await post(pick);
+      expect(analyzeContext.mock.calls.at(-1)?.[2].sides).toEqual({});
+    } finally {
+      classify.mockRestore();
+    }
+  });
+
+  it('separa a autoria do julgamento contextual e não reutiliza resultados após edição', async () => {
+    const text = 'Speaker 3: Podem enviar uma proposta?';
+    await cluster.pool.query('UPDATE meetings SET transcription=$1', [text]);
+    const pick = { ...await current(), mode: 'papeis' };
+    const role = { role: { author: 'cliente', basis: 'classificador' }, consulted: true };
+    reviewCommercialRole.mockResolvedValueOnce(role);
+    expect(await post(pick)).toEqual({ data: role });
+    expect(reviewCommercialRole).toHaveBeenCalledExactlyOnceWith(text, {}, expect.any(AbortSignal));
+    expect(analyzeContext).not.toHaveBeenCalled();
+    reviewCommercialRole.mockImplementationOnce(async () => {
+      await cluster.pool.query("UPDATE meetings SET transcription='Editada.'");
+      return role;
+    });
+    await post(pick, 409);
+    await post(pick, 409);
+    expect(reviewCommercialRole).toHaveBeenCalledTimes(2);
+  });
+
+  it('expõe a atribuição local somente para a revisão correta sem revelar outros turnos', async () => {
+    const text = 'Speaker 1: informação privada.\nSpeaker 2: Mandem uma proposta, por favor.';
+    await cluster.pool.query(`UPDATE meetings SET transcription=$1,
+      metadata=jsonb_build_object('speaker_sides_revision',md5($1),
+      'speaker_sides','{"v":1,"sides":[{"label":"Speaker 02","side":"consultoria","confidence":0.8}]}'::jsonb)`, [text]);
+    const body = await get();
+    expect(body.data[0]).toMatchObject({ cue: 'pedido', role: { author: 'consultoria', basis: 'registro', warning: 'compra' } });
+    expect(JSON.stringify(body)).not.toMatch(/informação privada|Speaker 02|confidence/);
+    await cluster.pool.query("UPDATE meetings SET transcription=transcription||' Obrigado.'");
+    expect((await get()).data[0]).not.toHaveProperty('role');
+    expect(reviewCommercialRole).not.toHaveBeenCalled();
   });
 
   it('avisa o serviço quando a última aba abandona a consulta', async () => {

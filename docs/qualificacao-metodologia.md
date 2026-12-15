@@ -243,6 +243,8 @@ A busca e os filtros da lista de negócios não afetam a triagem.
   Conversas sem classificação e treinamentos ficam fora da consulta.
 - **Possível pedido** indica linguagem de solicitação de preço, escopo ou
   proposta. **Menção a conferir** inclui ofertas e condições em discussão.
+  **Solicitação a conferir** preserva a pista quando há ressalvas sobre a
+  transação ou sobre quem fez o pedido.
   O painel mostra uma frase ou trecho contínuo de até 600 caracteres por
   reunião. O link abre a conversa em nova aba.
 - A triagem usa regras locais. Além da frase, considera até três frases de
@@ -250,6 +252,12 @@ A busca e os filtros da lista de negócios não afetam a triagem.
   comerciais. Um pedido tem precedência sobre uma menção. Uma retirada
   reconhecida invalida sinais anteriores. A identificação de interlocutores,
   mudança de assunto e ironia ainda podem causar erros.
+- Uma pergunta sobre quando o prestador pode entregar a proposta é pista
+  de pedido. A data de execução do serviço e o prazo de aceite da proposta
+  têm outro sentido. Perguntas sobre como obter uma oferta podem gerar
+  uma menção quando há intenção de contratação nas falas próximas ou o
+  prestador explica o envio. A citação preserva apenas a frase selecionada.
+  Esta regra não identifica os falantes nem confirma que haverá compra.
 
 A rota autenticada `GET /api/opportunities/screening` exige a mesma variável
 de habilitação. Usa cursor por data e identificador, vinculado ao modo de
@@ -263,6 +271,69 @@ também não permite descartar uma conversa. Na [avaliação cega](./revisao-hum
 meça separadamente a sustentação das frases encontradas, as perdas em
 conversas sem alerta e a existência de desfechos posteriores comprovados.
 
+### Quem fez o pedido
+
+O painel mostra a autoria da frase em separado. A ordem dos participantes,
+o número do locutor e o fato de alguém perguntar o preço são insuficientes
+para identificar o comprador. A triagem mantém o alerta mesmo quando a
+autoria é incerta. O papel de um participante também não prova que houve
+negociação, contratação ou receita.
+
+- A verificação local considera identificação explícita, registros da versão
+  atual vinculados ao texto exato e indícios em outras falas do participante.
+  Para inferir um lado pelas falas, exige duas linhas com conteúdo distinto e
+  dois tipos de evidência. Na linha do alerta, só contam frases concluídas
+  antes da solicitação. Uma repetição idêntica não acrescenta evidência.
+  Mudanças de caixa
+  e zeros à esquerda são normalizados dentro do mesmo prefixo. `Speaker 1`
+  e `Locutor 1` permanecem separados.
+- Registros com confiança inferior a 0,40, fora do intervalo de zero a um ou
+  em conflito para o mesmo rótulo ficam indeterminados. Uma divergência entre
+  os lados atribuídos ao autor impede a confirmação. O painel sinaliza
+  possíveis citações, compras da consultoria, coleta de insumos, ofertas,
+  execução de contrato e fechamento posterior.
+- Com a análise opcional habilitada, **Conferir autoria com IA** envia
+  `mode: "papeis"` na mesma rota de análise, somente para uma conversa com
+  alerta local. A consulta custa até uma chamada adicional. Mantém a frase
+  selecionada, sem enviar o diagnóstico comercial ou o título. O classificador
+  recebe falas agrupadas por participante e pode ver a íntegra de falas curtas.
+  A proteção de contatos tem os mesmos limites descritos a seguir.
+- A consulta externa exige um autor numerado sem identificação conclusiva
+  ou conflito, com fala suficiente, e de dois a seis participantes com pelo
+  menos 120 caracteres úteis cada. Para cada um, usa até 1.800 caracteres
+  de fala, do começo e do meio quando necessário. Uma fala reconhecida como
+  relato de terceiros fica sem atribuição comercial e dispensa essa consulta.
+
+O resultado da consulta especializada distingue três situações.
+
+| Evidência | O que aparece no painel | Resposta da rota |
+|---|---|---|
+| Autor e outro participante em lados opostos, compatíveis com os registros | Fala atribuída ao cliente ou à consultoria | `role.author` definido e `role.basis = classificador` |
+| Autor com papel sustentado e outro participante com papel incerto | Autoria parcial, com indicação do lado provável | `partialAuthor` definido, `missing = outro_lado` e `role.author = indeterminado` |
+| Autor incerto, papéis em conflito ou evidência insuficiente | Autoria incerta e ressalvas disponíveis | `role.author = indeterminado`, sem `partialAuthor` |
+
+O classificador usa a mesma confiança mínima de 0,40 para o autor.
+Uma pontuação inválida, confiança ausente ou nula, contradição com o registro
+de outro participante ou participantes todos do mesmo lado não sustentam uma
+hipótese parcial. Uma evidência bilateral precisa de pelo menos uma contraparte
+compatível. Um terceiro com classificação conflitante não serve de contraparte.
+Compras e ofertas da consultoria podem indicar o papel dela. O painel mantém
+a ressalva para que essas falas não sejam confundidas com pedidos do cliente.
+
+A hipótese parcial fica restrita à apresentação da citação examinada.
+Não alimenta a avaliação contextual, a classificação persistida, C2 ou N1.
+Se o contexto apontar pedido na mesma frase e houver autoria parcial do
+cliente, o painel mostra **Possível pedido do cliente · autoria parcial**.
+Uma fala diferente mantém a avaliação independente com aviso sobre o trecho.
+Uma nova revisão da conversa descarta o vínculo com a pista anterior.
+
+Para reproduzir os testes locais, execute
+`npm test -- lib/qualification/commercial-role.test.ts lib/qualification/contextual.test.ts app/api/opportunities/screening-context-postgres.test.ts`.
+O teste de navegação em `scripts/qa/qualification-browser.mjs` usa respostas
+simuladas. Para validar em diálogos reais, meça separadamente o acerto entre
+os papéis atribuídos, a frequência de abstenção e a confirmação de ambos os
+lados na frase sinalizada. Mantenha casos sem alerta na avaliação de detecção.
+
 ### Leitura contextual opcional
 
 A triagem local funciona sem a segunda etapa. Para testar **Contexto com IA**
@@ -275,11 +346,12 @@ O seletor lista as conversas profissionais já percorridas, inclusive as sem
 indício local. Reuniões internas e conversas informais ficam fora do envio.
 A consulta da lista não envia texto ao provedor. O botão **Conferir contexto
 com IA** aciona `POST /api/opportunities/screening` para uma conversa por vez.
-O servidor aceita apenas a referência da reunião, a revisão e a opção de
-incluir vínculos. Revalida esses dados antes e depois da análise. Uma mudança
+O corpo contém a referência da reunião, a revisão e a opção de incluir
+vínculos. O modo de autoria é opcional. O servidor revalida os dados
+antes e depois da análise. Uma mudança
 de fonte exige reiniciar a triagem.
 
-Cada confirmação envia ao TypeSafe até duas requisições pagas. O texto pode
+Cada leitura de contexto envia ao TypeSafe até duas requisições pagas. O texto pode
 incluir a conversa inteira se ela for curta. O serviço substitui padrões de
 e-mail, URL, telefone e documentos brasileiros. Nomes, empresas e outros
 dados identificáveis podem permanecer. Não há garantia de anonimização.
@@ -289,22 +361,35 @@ dados identificáveis podem permanecer. Não há garantia de anonimização.
    trechos distribuídos e o entorno de possíveis sinais comerciais. O leitor
    vê a posição original. Papéis previamente classificados só são usados com
    versão e revisão de transcrição válidas.
-2. A primeira leitura procura uma negociação concreta e escolhe uma fala.
-   Exige pelo menos 0,70 para a negociação e 0,30 para a referência.
-   A evidência precisa ter uma posição literal única na transcrição, com até
-   600 caracteres. Desistências reconhecidas na fonte completa podem vetar a
-   leitura, inclusive quando uma reunião trata de vários assuntos.
-3. A segunda consulta recebe a referência escolhida sem as notas anteriores.
-   Exige 0,70 para evidência e vigência no fim do diálogo. Para indicar pedido,
-   exige também 0,70 para autoria do comprador e solicitação explícita. Sem
-   esses dois critérios, uma negociação sustentada continua como negociação.
-   Se a fala sustenta uma tratativa, mas seu estado final é incerto, o painel
-   mostra a citação e classifica o resultado como inconclusivo.
+2. A primeira consulta faz três perguntas independentes. Mede a existência
+   de negociação, escolhe uma fala sobre a oferta e procura uma solicitação
+   direta do comprador. A pista de pedido da regra local também pode reservar
+   espaço na amostra e acrescentar uma terceira candidata. Mesmo com nota
+   geral baixa, cada candidata segue para conferência se for uma citação
+   literal única, com até 600 caracteres e pelo menos duas palavras. Uma
+   desistência reconhecida no texto integral veta as falas anteriores.
+3. A segunda consulta recebe as referências distintas em ordem cronológica.
+   As notas anteriores e a origem das escolhas ficam de fora. Para cada fala,
+   o serviço avalia se a consultoria vende o serviço ao interlocutor, se a
+   negociação é concreta e continua aberta, se o autor é o comprador e se a
+   própria fala contém um pedido. Cada citação passa pelas verificações
+   locais de autoria e relato, inclusive quando a IA escolhe outro trecho.
+   Os critérios de falas diferentes nunca se somam para gerar um alerta.
+4. Um pedido exige pelo menos 0,70 em direção da venda, vigência, autoria do
+   comprador e solicitação na mesma fala. A primeira consulta de preço pode
+   passar mesmo sem negociação formal. Uma oferta própria não vale como pedido.
+   Um conflito entre a identificação da consultoria e uma compra atribuída
+   a ela impede a confirmação. Havendo vários pedidos, prevalece o último
+   confirmado. O painel continua exibindo uma única citação por reunião.
+5. Sem pedido confirmado, uma negociação exige pelo menos 0,70 na nota geral
+   e 0,30 na escolha da oferta, além de 0,70 em direção, evidência e vigência
+   da mesma fala. Vigência incerta permite mostrar o trecho como inconclusivo.
+   Quando a leitura é parcial, a falta de indício também fica inconclusiva.
 
 O navegador mantém o resultado na memória da triagem por reunião e revisão.
 Reiniciar, trocar o filtro de vínculos ou recarregar a página descarta as
 leituras. Uma nova confirmação ou tentativa após erro pode gerar custo. O
-servidor compartilha consultas simultâneas da mesma revisão dentro de uma
+servidor compartilha consultas simultâneas do mesmo modo e revisão dentro de uma
 instância. Cancelar não desfaz chamadas já enviadas.
 
 Esta etapa não cria negócios, não grava conclusões e não substitui sinais
@@ -313,6 +398,11 @@ Em validações com agentes, respostas booleanas simulam decisões do provedor.
 Essa simulação não mede a calibração nem a precisão do TypeSafe. Use também
 os testes de `lib/qualification/contextual.test.ts` e
 `app/api/opportunities/screening-context-postgres.test.ts`.
+
+O [controle de reuniões inéditas](./revisao-humana.md#reuniões-completas-e-inéditas)
+verifica a entrada integral local. Registre separadamente se o provedor viu
+uma amostra. A chegada de uma fala à segunda leitura mede cobertura da seleção.
+Somente o veredito final conta como alerta.
 
 ### Validação e ativação
 
@@ -331,9 +421,15 @@ os testes de `lib/qualification/contextual.test.ts` e
    individuais e a parcela que passa pelas condições da categoria. Uma amostra
    usada para corrigir o motor serve para diagnóstico. A generalização precisa
    de avaliação independente em dados separados.
-4. A avaliação automática do piloto não sustentou substituir o critério de produção. Com a variável
-   ausente ou falsa, o servidor usa a apresentação anterior e dispensa a tabela.
-   Reverter a configuração mantém os resultados armazenados.
+4. O Cloud Build habilita a FR-12 e a leitura contextual em produção. A
+   triagem é local e os sinais exigem conferência. Os pilotos ainda não
+   comprovaram a confiabilidade comercial. A classificação por IA depende
+   de ação do operador e pode gerar custos. O deploy não reprocessa o acervo.
+   Para suspender só as consultas de contexto e autoria, use
+   `_COMMERCIAL_CONTEXT_ENABLED=false` no Cloud Build. Para restaurar a
+   apresentação anterior, defina também `_COMMERCIAL_QUALIFICATION_ENABLED=false`.
+   A reversão preserva os resultados armazenados. Fora do deploy, a ausência
+   das variáveis no servidor mantém a funcionalidade desativada.
 
 ## Limites conhecidos
 

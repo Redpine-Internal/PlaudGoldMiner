@@ -167,6 +167,43 @@ node --import tsx scripts/qa/human-review.mts triage \
   mede o extrator que produziu o arquivo. Essas medições não validam a cadeia
   completa do aplicativo nem a seleção de fontes.
 
+### Reuniões completas e inéditas
+
+Antes de abrir os votos ou chamar o provedor, confira o lote local contra um
+inventário privado e independente da seleção. Use a transcrição integral
+original tanto na conferência como na construção do inventário. Mantenha
+os arquivos fora do repositório.
+
+```sh
+node --import tsx scripts/qa/human-review.mts check-holdout \
+  "$privado/reunioes.json" "$privado/inventario.json"
+```
+
+- A entrada é uma lista de objetos com `meetingId` e `transcription`.
+- O inventário contém duas listas. Em `previous`, registre as reuniões
+  já examinadas, inclusive parcialmente, e preserve revisões anteriores.
+  Cada registro tem `meetingId`, `recordingId` (origem Plaud ou `null`),
+  `revision` e `normalized`. Em `current`, inclua também `type` e `status`
+  da fonte. Liste todas as transcrições disponíveis, inclusive as de
+  reuniões já vistas e as que ficaram fora do lote. Isso permite encontrar
+  cópias de versões corrigidas. Use os mesmos códigos em todas as rodadas.
+- Gere as duas assinaturas com `meetingFingerprint` de
+  `lib/human-review/meeting-holdout.ts` a partir da fonte integral antes
+  das máscaras. Uma assinatura preserva o texto exato. A outra remove
+  rótulos numéricos de falantes, caixa, acentos, espaços e pontuação.
+
+O comando inteiro falha se uma fonte estiver ausente, inelegível, alterada
+ou repetida por uma dessas identidades. Em caso de sucesso, devolve a
+contagem e a assinatura do lote ordenado, sem textos individuais. O teste
+depende da integridade do histórico e não detecta todas as edições ou
+gravações diferentes da mesma reunião. Confira essas situações na triagem.
+
+Para a contraprova, dois agentes avaliam a conversa completa sem ver as
+previsões. Separe a revisão da fala específica do julgamento da reunião.
+Registre as abstenções e o indicador `sampled` da leitura contextual.
+Relate ganhos e perdas sobre a regra local no mesmo conjunto. Mantenha a
+regressão dos casos conhecidos em uma tabela separada.
+
 ### Conferência das falas sinalizadas no acervo
 
 Para avaliar a etapa anterior ao cadastro, execute `screenConversation` uma

@@ -3,6 +3,9 @@
 substitutions:
   _REGION: us-central1
   _SERVICE: plaudgoldminer
+  # A triagem é local. As consultas de qualificação e contexto dependem de ação do operador.
+  _COMMERCIAL_QUALIFICATION_ENABLED: "true"
+  _COMMERCIAL_CONTEXT_ENABLED: "true"
   _IMAGE: us-central1-docker.pkg.dev/plaudgoldminersistema/plaudgoldminer/plaudgoldminer
   # anon key do Supabase é pública por design; embutida no bundle no build.
   _NEXT_PUBLIC_SUPABASE_URL: ""
@@ -46,7 +49,7 @@ steps:
       # Uma reconciliação inicial pode consultar centenas de gravações. O
       # espaçamento abaixo respeita o limite de 60 requisições/minuto do Plaud.
       - --timeout=900
-      - --set-env-vars=NODE_ENV=production,PLAUD_INGEST_MIN_INTERVAL_MS=1200,NEXT_PUBLIC_SUPABASE_URL=${_NEXT_PUBLIC_SUPABASE_URL},NEXT_PUBLIC_SUPABASE_ANON_KEY=${_NEXT_PUBLIC_SUPABASE_ANON_KEY}
+      - --set-env-vars=NODE_ENV=production,PLAUD_INGEST_MIN_INTERVAL_MS=1200,COMMERCIAL_QUALIFICATION_ENABLED=${_COMMERCIAL_QUALIFICATION_ENABLED},COMMERCIAL_CONTEXT_ENABLED=${_COMMERCIAL_CONTEXT_ENABLED},NEXT_PUBLIC_SUPABASE_URL=${_NEXT_PUBLIC_SUPABASE_URL},NEXT_PUBLIC_SUPABASE_ANON_KEY=${_NEXT_PUBLIC_SUPABASE_ANON_KEY}
       - --set-secrets=MEETINGS_DATABASE_URL=meetings-database-url:latest,SUPABASE_URL_SISTEMA=supabase-url-sistema:latest,SUPABASE_SERVICE_ROLE_KEY_SISTEMA=supabase-service-role-key-sistema:latest,AZURE_OPENAI_API_KEY=azure-openai-api-key:latest,AZURE_OPENAI_RESOURCE_NAME=azure-openai-resource-name:latest,AZURE_OPENAI_DEPLOYMENT=azure-openai-deployment:latest,N8N_WEBHOOK_SECRET=n8n-webhook-secret:latest,N8N_WEBHOOK_URL=n8n-webhook-url:latest,PLAUD_REFRESH_TOKEN=plaud-refresh-token:latest,INGEST_CRON_SECRET=ingest-cron-secret:latest,TYPESAFE_API_KEY=typesafe-api-key:latest,EXA_API_KEY=exa-api-key:latest
 
 images:

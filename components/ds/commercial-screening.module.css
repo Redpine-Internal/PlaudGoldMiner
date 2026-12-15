@@ -85,6 +85,20 @@
   padding: 16px 0;
 }
 
+.attribution {
+  margin-top: 4px;
+  color: var(--textSecondary);
+  font-size: 13px;
+}
+
+.partial {
+  padding: 10px 12px;
+  border-left: 3px solid var(--bronze);
+  background: var(--app-canvas);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
 .panel blockquote {
   color: var(--textPrimary);
   margin: 6px 0;
